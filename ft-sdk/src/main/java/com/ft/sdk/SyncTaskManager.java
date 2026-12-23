@@ -100,6 +100,7 @@ public class SyncTaskManager {
      * log data sync package id tag
      */
     private final ID36Generator logGenerator = new ID36Generator();
+    private final ID36Generator metricGenerator = new ID36Generator();
 
     /**
      * Whether old data is being migrated
@@ -185,7 +186,8 @@ public class SyncTaskManager {
             {
                     DataType.RUM_APP,
                     DataType.RUM_WEBVIEW,
-                    DataType.LOG
+                    DataType.LOG,
+                    DataType.METRIC
             };
 
     private static final int RUM_APP_MAX_PAGES_PER_ROUND = 2;
@@ -317,7 +319,9 @@ public class SyncTaskManager {
     static String buildRequestBody(List<SyncData> dataList, String pkgId) {
         StringBuilder sb = new StringBuilder();
         for (SyncData data : dataList) {
-            sb.append(data.getLineProtocolDataWithPkgId(pkgId));
+            // Metrics have no sdk_data_id tag. Never rewrite caller-provided tags or fields.
+            sb.append(data.getDataType() == DataType.METRIC
+                    ? data.getDataString() : data.getLineProtocolDataWithPkgId(pkgId));
         }
         return sb.toString();
     }
@@ -412,31 +416,24 @@ public class SyncTaskManager {
             }
             LogUtils.d(TAG, "Sync Data Count:" + dataCount);
 
-            String seqNumber = "";
-            if (dataType == DataType.LOG) {
-                seqNumber = logGenerator.getCurrentId();
-            } else if (dataType == DataType.RUM_APP || dataType == DataType.RUM_WEBVIEW) {
-                seqNumber = rumGenerator.getCurrentId();
-            }
-            String pkgId = PackageIdGenerator.generatePackageId(seqNumber, pid, dataCount);
+            ID36Generator generator = dataType == DataType.LOG ? logGenerator
+                    : dataType == DataType.METRIC ? metricGenerator : rumGenerator;
+            String pkgId = PackageIdGenerator.generatePackageId(generator.getCurrentId(), pid, dataCount);
             String body = buildRequestBody(requestDataList, pkgId);
             requestNet(dataType, pkgId, body, uploadFilterResult.isDisableServerFilter(), new RequestCallback() {
                 @Override
                 public void onResponse(int code, String response, String errorCode) {
+                    // A line-protocol error can echo the caller's tags and fields.
+                    if (dataType == DataType.METRIC) response = "[metric]";
                     if (code >= 200 && code < 500) {
                         SyncTaskManager.this.deleteLastQuery(requestDataList);
                         decrementCacheCount(dataType, requestDataList.size());
                         errorCount.set(0);
-                        if (code == 200) {
+                        if (code == 200 || (dataType == DataType.METRIC && code < 300)) {
                             ignoredClientErrorCount.set(0);
-                            String innerLogFlag = "";
-                            if (dataType == DataType.LOG) {
-                                innerLogFlag = "log-" + logGenerator.getCurrentId();
-                                logGenerator.next();
-                            } else if (dataType == DataType.RUM_APP || dataType == DataType.RUM_WEBVIEW) {
-                                innerLogFlag = "rum-" + rumGenerator.getCurrentId();
-                                rumGenerator.next();
-                            }
+                            String prefix = dataType == DataType.LOG ? "log-"
+                                    : dataType == DataType.METRIC ? "metric-" : "rum-";
+                            String innerLogFlag = prefix + generator.generateID();
                             LogUtils.d(TAG, "pkg_id:" + innerLogFlag + " Sync Success-[code:" + code + ",response:" + response + "]");
                         } else {
                             DiagnosticsBridge.record("discard", dataType.getValue(), requestDataList.size(), -1, "non_retryable_response");
@@ -454,7 +451,10 @@ public class SyncTaskManager {
                         if (errorCount.get() > 0) {
                             try {
                                 DiagnosticsBridge.record("retry", dataType.getValue(), 1, -1, "retry_scheduled");
-                                SyncTaskManager.this.reInsertData(requestDataList);
+                                // Retry the original metric points in place, including their timestamps.
+                                if (dataType != DataType.METRIC) {
+                                    SyncTaskManager.this.reInsertData(requestDataList);
+                                }
                                 Thread.sleep(getRetryBackoffTimeMs(errorCount.get()));
                             } catch (InterruptedException e) {
                                 LogUtils.e(TAG, LogUtils.getStackTraceString(e));
@@ -571,13 +571,18 @@ public class SyncTaskManager {
             case LOG:
                 model = Constants.URL_MODEL_LOG;
                 break;
+            case METRIC:
+                model = Constants.URL_MODEL_METRIC;
+                break;
             case RUM_APP:
             case RUM_WEBVIEW:
             default:
                 model = Constants.URL_MODEL_RUM;
                 break;
         }
-        LogUtils.d(TAG, body);
+        if (dataType != DataType.METRIC) {
+            LogUtils.d(TAG, body);
+        }
         HttpBuilder builder = HttpBuilder.Builder()
                 .addHeadParam(Constants.SYNC_DATA_CONTENT_TYPE_HEADER, Constants.SYNC_DATA_CONTENT_TYPE_VALUE)
                 .addHeadParam(Constants.SYNC_DATA_TRACE_HEADER,
@@ -586,6 +591,9 @@ public class SyncTaskManager {
                 .setModel(model)
                 .setMethod(RequestMethod.POST)
                 .setBodyString(body);
+        if (dataType == DataType.METRIC) {
+            builder.addParam("precision", "n");
+        }
         if (shouldAddDisableServerFilterParam(disableServerFilter)) {
             builder.addParam(Constants.URL_PARAM_DISABLE_FILTER, "true");
         }

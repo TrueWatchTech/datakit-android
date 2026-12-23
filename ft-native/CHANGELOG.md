@@ -1,3 +1,30 @@
+# native 1.1.6
+
+1. Fixed missing native crash frames when Android loads JNI libraries directly from a standalone APK or an App Bundle ABI split. Apps that set `useLegacyPackaging = true` solely for ft-native can now use the default JNI packaging.
+2. On Android 6–9, the SDK reuses a matching executable crash dumper even if its directory is read-only. It atomically replaces outdated or incomplete copies and falls back to the app's private code cache if the primary directory is unavailable. If neither location works, the report includes a diagnostic message and an emergency backtrace.
+
+---
+
+# native 1.1.6-beta01
+
+1. Fixed missing native crash frames when Android loads JNI libraries directly from a standalone APK or an App Bundle ABI split. Apps can keep the default JNI packaging.
+2. On Android 6–9, the SDK reuses a matching executable dumper even in a read-only directory and atomically replaces outdated or incomplete copies. If the primary directory is unavailable, the SDK tries the app's private code cache. If neither location works, the crash report includes a diagnostic message and an emergency backtrace.
+
+---
+
+# native 1.1.6-alpha02
+
+1. On Android 6–9, direct APK loading reuses an executable dumper that matches the installed APK, including when its directory has become read-only. A changed or incomplete dumper is replaced atomically.
+
+---
+
+# native 1.1.6-alpha01
+
+1. Fixed Native crash stack collection when Android loads JNI libraries directly from a standalone APK or an App Bundle ABI split. Hosts can use the default JNI packaging without setting `useLegacyPackaging = true`.
+2. On Android 6–9, native crash collection retries dumper extraction in the app's private code cache if its primary directory is unavailable. If the dumper cannot be installed, the crash report records the reason and includes an emergency backtrace.
+
+---
+
 # native 1.1.5
 
 1. Fixed truncated native crash stacks across supported ABIs by honoring DWARF address widths and inherited unwind rules. On arm64, unwinding now also handles signed return addresses.

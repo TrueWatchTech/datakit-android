@@ -239,11 +239,11 @@ public class FTWarmLaunchLifecycleTest {
     @Test public void longWarmAndHotLaunchesAreReportedAndNonPositiveDurationsAreSkipped() {
         long origin = System.nanoTime();
         long slowDuration = TimeUnit.SECONDS.toNanos(61);
-        counter.warmStart(slowDuration, origin);
-        counter.hotStart(slowDuration, origin);
-        counter.warmStart(0, origin);
-        counter.hotStart(0, origin);
-        counter.hotStart(-1, origin);
+        counter.warmStart(slowDuration, origin, false);
+        counter.hotStart(slowDuration, origin, false);
+        counter.warmStart(0, origin, false);
+        counter.hotStart(0, origin, false);
+        counter.hotStart(-1, origin, false);
         assertEquals(Arrays.asList(ActionSourceType.LAUNCH_WARM, ActionSourceType.LAUNCH_HOT), actions);
     }
 

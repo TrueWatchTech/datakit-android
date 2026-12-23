@@ -30,6 +30,7 @@ public class FTLaunchLifecycleTest {
     private int originalActivityCount;
     private boolean originalFirstDrawDone;
     private long originalAppStartTime;
+    private FTRUMConfig originalRumConfig;
 
     @Before
     public void prepareStartup() {
@@ -39,8 +40,16 @@ public class FTLaunchLifecycleTest {
         FTApplication.APP_START_TIME = System.nanoTime() - 1_000_000L;
         counter = FTAppStartCounter.get();
         counter.appStateMonitor.stop();
+        // The tests inspect the pending first draw before RUM consumes it.
+        originalRumConfig = Whitebox.getInternalState(FTRUMConfigManager.get(), "config");
+        Whitebox.setInternalState(FTRUMConfigManager.get(), "config", (Object) null);
+        for (String field : new String[]{"legacyStartTime", "processStartTimeline",
+                "firstActivityObservedTimeline", "firstActivityPreOnActivityTimeline", "coldStartDuration"}) {
+            originalState.put(field, Whitebox.getInternalState(counter, field));
+            Whitebox.setInternalState(counter, field, 0L);
+        }
         for (String field : new String[]{"applicationOnCreateTimeLine", "launchFromBackground",
-                "foregroundDuringLaunch", "backgroundDuringLaunch"}) {
+                "foregroundDuringLaunch", "backgroundDuringLaunch", "backgroundAfterFirstActivity", "firstLaunchWarm"}) {
             originalState.put(field, Whitebox.getInternalState(counter, field));
         }
         AtomicBoolean firstDrawDone = Whitebox.getInternalState(counter, "firstDrawDone");
@@ -49,6 +58,7 @@ public class FTLaunchLifecycleTest {
         Whitebox.setInternalState(counter, "launchFromBackground", false);
         Whitebox.setInternalState(counter, "foregroundDuringLaunch", false);
         Whitebox.setInternalState(counter, "backgroundDuringLaunch", false);
+        Whitebox.setInternalState(counter, "backgroundAfterFirstActivity", false);
         originalActivityCount = Whitebox.getInternalState(
                 FTActivityLifecycleCallbacks.class, "activityCount");
         Whitebox.setInternalState(FTActivityLifecycleCallbacks.class, "activityCount", 0);
@@ -57,6 +67,7 @@ public class FTLaunchLifecycleTest {
     @After
     public void restoreStartup() {
         counter.appStateMonitor.stop();
+        Whitebox.setInternalState(FTRUMConfigManager.get(), "config", originalRumConfig);
         FTApplication.APP_START_TIME = originalAppStartTime;
         Map<Activity, ?> pending = Whitebox.getInternalState(counter, "firstDrawListeners");
         for (Activity activity : new java.util.ArrayList<>(pending.keySet())) {

@@ -31,6 +31,8 @@ public enum DataType {
      * SDK Log data
      */
     LOG,
+    /** User-defined numeric metrics, independent of session sampling. */
+    METRIC,
 //    /**
 //     * SDK Trace data, currently not used
 //     */

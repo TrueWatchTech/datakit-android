@@ -14,6 +14,7 @@ import java.util.Map;
 class FTDataFilter {
 
     static final String CATEGORY_LOGGING = "logging";
+    static final String CATEGORY_METRIC = "metric";
     static final String CATEGORY_RUM = "rum";
 
     private final Map<String, List<FTFilterParser.Expression>> conditions;
@@ -109,6 +110,8 @@ class FTDataFilter {
         switch (dataType) {
             case LOG:
                 return CATEGORY_LOGGING;
+            case METRIC:
+                return CATEGORY_METRIC;
             case RUM_APP:
             case RUM_APP_ERROR_SAMPLED:
             case RUM_WEBVIEW:
@@ -124,7 +127,8 @@ class FTDataFilter {
             return null;
         }
         String normalized = category.trim().toLowerCase(Locale.ROOT);
-        if (CATEGORY_LOGGING.equals(normalized) || CATEGORY_RUM.equals(normalized)) {
+        if (CATEGORY_LOGGING.equals(normalized) || CATEGORY_RUM.equals(normalized)
+                || CATEGORY_METRIC.equals(normalized)) {
             return normalized;
         }
         return null;

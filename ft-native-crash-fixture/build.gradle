@@ -1,0 +1,36 @@
+apply plugin: 'com.android.application'
+
+def fixtureAar = project.findProperty('ftNativeFixtureAar')
+def baseline = project.hasProperty('ftNativeFixtureBaseline')
+def legacy = project.hasProperty('ftNativeFixtureLegacy')
+
+android {
+    namespace 'com.ft.fixture.nativecrash'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+    externalNativeBuild {
+        cmake {
+            path file('src/debug/cpp/CMakeLists.txt')
+        }
+    }
+    defaultConfig {
+        applicationId 'com.ft.fixture.nativecrash'
+        if (fixtureAar || baseline) applicationIdSuffix '.upgrade'
+        minSdk 23
+        targetSdk 34
+        versionCode baseline ? 1105 : 1106
+        versionName baseline ? '1.1.5' : rootProject.ext.sdkVersions.ftNative
+        buildConfigField 'boolean', 'LEGACY_PACKAGING', legacy.toString()
+    }
+    packagingOptions.jniLibs.useLegacyPackaging = legacy
+}
+
+dependencies {
+    if (fixtureAar) {
+        implementation files(fixtureAar)
+    } else if (baseline) {
+        implementation 'com.truewatch.ft.mobile.sdk.tracker.agent:ft-native:1.1.5'
+    } else {
+        implementation project(':ft-native')
+    }
+}

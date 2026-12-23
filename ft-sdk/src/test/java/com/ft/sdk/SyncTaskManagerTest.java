@@ -52,7 +52,8 @@ public class SyncTaskManagerTest {
         assertArrayEquals(new DataType[]{
                 DataType.RUM_APP,
                 DataType.RUM_WEBVIEW,
-                DataType.LOG
+                DataType.LOG,
+                DataType.METRIC
         }, SyncTaskManager.getSyncMap());
     }
 
@@ -61,6 +62,7 @@ public class SyncTaskManagerTest {
         assertEquals(2, SyncTaskManager.getMaxPagesPerRound(DataType.RUM_APP));
         assertEquals(1, SyncTaskManager.getMaxPagesPerRound(DataType.RUM_WEBVIEW));
         assertEquals(1, SyncTaskManager.getMaxPagesPerRound(DataType.LOG));
+        assertEquals(1, SyncTaskManager.getMaxPagesPerRound(DataType.METRIC));
     }
 
     @Test
@@ -72,6 +74,17 @@ public class SyncTaskManagerTest {
 
         FTHttpConfigManager.get().setDatakitUrl("https://datakit.example.com");
         assertTrue(SyncTaskManager.shouldAddDisableServerFilterParam(true));
+    }
+
+    @Test
+    public void metricBatchNeverDecoratesPointIdentity() {
+        SyncData metric = new SyncData(DataType.METRIC);
+        metric.setUuid("launch");
+        String line = "mobile_app launch=1i 123\n";
+        metric.setDataString(line);
+        for (String id : new String[]{"pkg1", "pkg2"}) {
+            assertEquals(line, SyncTaskManager.buildRequestBody(java.util.Collections.singletonList(metric), id));
+        }
     }
 
     @Test

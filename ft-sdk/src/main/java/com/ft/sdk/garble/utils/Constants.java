@@ -172,6 +172,7 @@ public class Constants {
      * Log, datakit request address
      **/
     public static final String URL_MODEL_LOG = "v1/write/logging";
+    public static final String URL_MODEL_METRIC = "v1/write/metric";
 //    /**
 //     * Trace link datakit request address
 //     */
@@ -828,7 +829,7 @@ public class Constants {
     public static final String KEY_RUM_APP_FIRST_FRAME_INIT_TIME ="app_first_frame_init_time";
 
     /**
-     * App launch type for cold start actions.
+     * App launch type for automatic cold, warm and hot start Actions.
      */
     public static final String KEY_RUM_APP_LAUNCH_TYPE = "app_launch_type";
 

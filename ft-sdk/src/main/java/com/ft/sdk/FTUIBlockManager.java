@@ -43,6 +43,7 @@ public class FTUIBlockManager {
                 if (duration > blockDurationNS) {
                     if (startedInBackground || !FTActivityLifecycleCallbacks.isAppInForeground()) return;
                     // A dispatch that began in background stays excluded after foreground return.
+                    FTMetrics.rum().longTask(startEpoch);
                     FTRUMInnerManager.get().addLongTask(method, duration, startEpoch, false, null);
                 }
 

@@ -9,10 +9,51 @@ import com.ft.sdk.garble.utils.Constants;
 import com.ft.sdk.garble.utils.Utils;
 import com.ft.sdk.internal.RUMCustomKeys;
 
+import java.util.EnumSet;
 import java.util.HashMap;
 
 /** Configures RUM for an application. Pass to {@link FTSdk#initRUMWithConfig(FTRUMConfig)} after installation. */
 public class FTRUMConfig {
+    private volatile EnumSet<RumMetricType> rumMetrics = EnumSet.noneOf(RumMetricType.class);
+    private boolean enableRumMetricOsTags;
+
+    /**
+     * Selects the automatic {@code rum_metrics} groups independently of RUM session sampling.
+     * Only enabled RUM collectors contribute. No custom Metrics configuration is required.
+     * ACTIVE includes the permitted device identifier and bound user ID when available.
+     *
+     * @param groups replaces the selection (empty by default). Nulls and duplicates are ignored.
+     * @return this config for chaining
+     */
+    public FTRUMConfig setRumMetrics(@Nullable RumMetricType... groups) {
+        EnumSet<RumMetricType> selected = EnumSet.noneOf(RumMetricType.class);
+        if (groups != null) {
+            for (RumMetricType group : groups) {
+                if (group != null) selected.add(group);
+            }
+        }
+        rumMetrics = selected;
+        return this;
+    }
+
+    boolean isRumMetricEnabled(RumMetricType group) {
+        return rumMetrics.contains(group);
+    }
+
+    /**
+     * @param enabled include the existing RUM os and os_version tags on automatic metrics
+     *                (off by default). Does not affect custom metrics.
+     * @return this config for chaining
+     */
+    public FTRUMConfig setEnableRumMetricOsTags(boolean enabled) {
+        enableRumMetricOsTags = enabled;
+        return this;
+    }
+
+    boolean isEnableRumMetricOsTags() {
+        return enableRumMetricOsTags;
+    }
+
     /**
      * Sampling rate, [0,1], scope is all View, Action, LongTask, Error data under the same session_id
      */

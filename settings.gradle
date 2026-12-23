@@ -17,4 +17,8 @@ if (hasProperty('ftLaunchFixture')) {
     include ':ft-launch-fixture'
 }
 
+if (hasProperty('ftNativeCrashFixture')) {
+    include ':ft-native-crash-fixture'
+}
+
 include ':ft-diagnostics-api', ':ft-diagnostics'

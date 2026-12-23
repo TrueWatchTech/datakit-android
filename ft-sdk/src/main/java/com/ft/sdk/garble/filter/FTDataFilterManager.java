@@ -296,7 +296,8 @@ public class FTDataFilterManager {
     }
 
     public UploadFilterResult prepareForUpload(DataType dataType, List<SyncData> dataList) {
-        if (!shouldDisableServerFilter() || dataList == null || dataList.isEmpty()) {
+        // RUM/log rules cannot authorize a bypass of server-side metric filtering.
+        if (dataType == DataType.METRIC || !shouldDisableServerFilter() || dataList == null || dataList.isEmpty()) {
             return UploadFilterResult.noBypass(dataList);
         }
 

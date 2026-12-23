@@ -43,13 +43,18 @@ class LifeCircleTraceCallback {
      * Determine if the first page is created for the first time
      */
     private boolean mInited = false;//
-    /**
-     * Application startup time point
-     */
-    private long startTimeNanoTime = 0;
+    private PendingHotStart pendingHotStart;
 
-    private long startClockTimeNano = 0;
-    private boolean hotResumePending;
+    private static final class PendingHotStart {
+        final Activity activity;
+        final long startTime = Utils.getCurrentNanoTime();
+        final long startClock = System.nanoTime();
+        boolean interrupted;
+
+        PendingHotStart(Activity activity) {
+            this.activity = activity;
+        }
+    }
 
     /**
      * Cache creation time point
@@ -95,7 +100,7 @@ class LifeCircleTraceCallback {
         mCreateMap.clear();
         launchActivities.clear();
         clearWarmStart();
-        hotResumePending = false;
+        pendingHotStart = null;
     }
 
     void onForegroundRestored(java.util.List<Activity> startedActivities,
@@ -126,7 +131,7 @@ class LifeCircleTraceCallback {
         mInited = true;
         alreadySleep = false;
         backgroundSinceResume = false;
-        hotResumePending = false;
+        pendingHotStart = null;
     }
 
     /**
@@ -141,18 +146,14 @@ class LifeCircleTraceCallback {
         if (activity != null) {
             clearStaleWarmStartForExistingActivity(activity);
         }
-        hotResumePending = false;
-        if (alreadySleep) {// Indicates returning from background
-            if (mInited && FTAppStartCounter.get().hasCompletedFirstDraw()
-                    && warmStartClockTimeNano == 0) {
-                //hot start
-                hotResumePending = true;
-                startTimeNanoTime = Utils.getCurrentNanoTime();
-                startClockTimeNano = System.nanoTime();
-            }
+        if (!alreadySleep || !mInited || !FTAppStartCounter.get().hasCompletedFirstDraw()
+                || warmStartClockTimeNano != 0) {
+            pendingHotStart = null;
+        } else if (pendingHotStart == null || !pendingHotStart.interrupted
+                || pendingHotStart.activity != activity) {
+            // A second Start after an interruption can resume the same unfinished launch.
+            pendingHotStart = new PendingHotStart(activity);
         }
-
-
     }
 
     /**
@@ -166,12 +167,6 @@ class LifeCircleTraceCallback {
         mCreateMap.put(context, new long[]{now, time});
         recordLaunchActivity(context, now, time);
         FTAppStartCounter.get().checkFirstActivityPreCreate(now);
-        if (!mInited) {
-//            FTAutoTrack.startApp();
-            // warn start
-            startTimeNanoTime = Utils.getCurrentNanoTime();
-            startClockTimeNano = System.nanoTime();
-        }
     }
 
     void onLegacyCreated(Activity activity) {
@@ -274,15 +269,12 @@ class LifeCircleTraceCallback {
         // Already sleeping
         if (alreadySleep) {
             if (mInited) {
-                if (hotResumePending && warmStartClockTimeNano == 0
+                PendingHotStart hot = pendingHotStart;
+                if (hot != null && (hot.activity == null || hot.activity == activity)
+                        && warmStartClockTimeNano == 0
                         && config.isRumEnable() && config.isEnableTraceUserAction()) {
-                    if (startTimeNanoTime > 0) {
-                        long now = System.nanoTime();
-                        FTAppStartCounter.get().hotStart(now - startClockTimeNano,
-                                startTimeNanoTime);
-
-                    }
-
+                    FTAppStartCounter.get().hotStart(System.nanoTime() - hot.startClock,
+                            hot.startTime, hot.interrupted);
                 }
                 FTSdk.updateRemoteConfig();
             }
@@ -295,7 +287,7 @@ class LifeCircleTraceCallback {
         LaunchActivityState state = launchActivities.get(activity);
         if (state != null) state.resumed = true;
         backgroundSinceResume = false;
-        hotResumePending = false;
+        pendingHotStart = null;
     }
 
     void registerFirstFrame(Activity activity) {
@@ -329,10 +321,11 @@ class LifeCircleTraceCallback {
             if (origin != warmStartClockTimeNano) return;
             long duration = System.nanoTime() - origin;
             long startTime = warmStartTimeNano;
+            boolean interrupted = warmInterruptedByBackground;
             clearWarmStart();
             FTRUMConfig config = FTRUMConfigManager.get().getConfig();
             if (config.isRumEnable() && config.isEnableTraceUserAction()) {
-                FTAppStartCounter.get().warmStart(duration, startTime);
+                FTAppStartCounter.get().warmStart(duration, startTime, interrupted);
             }
         }));
     }
@@ -362,6 +355,7 @@ class LifeCircleTraceCallback {
      */
     public void onEnterBackground() {
         backgroundSinceResume = true;
+        if (pendingHotStart != null) pendingHotStart.interrupted = true;
         if (warmStartClockTimeNano > 0) {
             if (warmCandidateActivities.isEmpty()) {
                 clearWarmStart();
@@ -382,6 +376,7 @@ class LifeCircleTraceCallback {
      * @param context
      */
     public void onPostDestroy(Context context) {
+        if (pendingHotStart != null && pendingHotStart.activity == context) pendingHotStart = null;
         if (context instanceof Activity) {
             cancelFirstFrame((Activity) context);
         }

@@ -80,7 +80,9 @@ public class HistoricalAnrReporterTest {
     @Test
     public void reportRespectsHistoricalSessionSamplingDecision() {
         RecordingSink sink = new RecordingSink();
-        DefaultHistoricalAnrReporter reporter = new DefaultHistoricalAnrReporter(sink);
+        int[] issues = {0};
+        DefaultHistoricalAnrReporter reporter = new DefaultHistoricalAnrReporter(sink,
+                (stack, time, state, tags, fields) -> issues[0]++);
         ProcessExitRecord exit = new ProcessExitRecord(
                 "com.example.app", 123, 20_000,
                 ProcessExitRecord.REASON_ANR, 100, null);
@@ -93,10 +95,12 @@ public class HistoricalAnrReporterTest {
 
         assertEquals(HistoricalAnrReporter.ReportResult.ALREADY_EXISTS,
                 reporter.report(exit, notCollected, "blocked", "dedupe-one"));
+        assertEquals(1, issues[0]);
         assertEquals(0, sink.calls);
 
         assertEquals(HistoricalAnrReporter.ReportResult.INSERTED,
                 reporter.report(exit, errorSampled, "blocked", "dedupe-two"));
+        assertEquals(2, issues[0]);
         assertEquals(1, sink.calls);
         assertEquals(CollectType.COLLECT_BY_ERROR_SAMPLE, sink.collectType);
     }

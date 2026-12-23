@@ -273,10 +273,12 @@ public class FTDataFilterTest {
     }
 
     @Test
-    public void unsupportedCategoryIsIgnored() {
+    public void metricFilterDoesNotAffectLogs() {
         HashMap<String, String[]> rules = new HashMap<>();
         rules.put("metric", new String[]{"{ measurement in ['cpu'] }"});
         FTDataFilter filter = FTDataFilter.compile(rules);
+        Assert.assertTrue(filter.isFiltered(DataType.METRIC, "cpu",
+                new HashMap<String, Object>(), new HashMap<String, Object>()));
 
         Assert.assertFalse(filter.isFiltered(DataType.LOG, "cpu",
                 new HashMap<String, Object>(), new HashMap<String, Object>()));

@@ -1,3 +1,10 @@
+# agent 1.7.8-alpha01
+
+1. Automatic cold, warm and hot launch Actions now report `app_launch_type` and omit `app_state`. Cold launches keep their existing classification. Warm and hot launches report `foreground` for a normal return and `foreground_and_background` if the app goes back into the background during the launch. The wait before a return does not count as an interruption. Other Actions retain `app_state`.
+2. Added `FTMetrics.addMetric` and `addMetricCount` for numeric points and single increments. Optional RUM tags are captured before enqueueing, independently of session sampling. Both DataKit and DataWay use `/v1/write/metric`. DataWay requires server support for Client Token metric ingestion.
+3. Added `FTRUMConfig.setRumMetrics` to opt into stability, activity and performance metrics from enabled RUM collectors independently of session sampling. Historical ANRs now invoke the Issue provider even when the original session was not sampled.
+4. Added `FTSdk.isInitialized()` to check whether the base SDK has successfully installed in the current process and is still running. It is safe to call before installation and after shutdown.
+
 # agent 1.7.7
 
 1. Added warm-start Actions (`launch_warm`) for delayed first Activities and foreground returns that create an Activity. Returning to an existing Activity retains hot-start tracking. Restored automatic cold-start tracking on Android 5–9 and improved foreground/background classification before the first draw.

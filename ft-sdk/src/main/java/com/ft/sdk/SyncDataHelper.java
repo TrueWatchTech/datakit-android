@@ -157,7 +157,7 @@ public class SyncDataHelper {
         return rumLinkData;
     }
 
-    private void applyModifier(HashMap<String, Object> map) {
+    void applyModifier(HashMap<String, Object> map) {
         applyModifier(map, null);
     }
 

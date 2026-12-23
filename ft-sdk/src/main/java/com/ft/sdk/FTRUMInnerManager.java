@@ -539,7 +539,7 @@ public class FTRUMInnerManager {
 
     void addDiscreteAction(String actionName, String actionType, long duration, HashMap<String, Object> property) {
         long eventTime = Utils.getCurrentNanoTime();
-        recordCompletedAction(actionName, actionType, duration, eventTime, property, appStateHistory().at(eventTime));
+        recordCompletedAction(actionName, actionType, duration, eventTime, property, appStateHistory().at(eventTime), null);
     }
 
     void addAction(String actionName, String actionType, long duration, long startTime) {
@@ -547,11 +547,18 @@ public class FTRUMInnerManager {
     }
 
     void addAction(String actionName, String actionType, long duration, long startTime, HashMap<String, Object> property) {
-        recordCompletedAction(actionName, actionType, duration, startTime, property, appStateHistory().during(startTime, duration));
+        recordCompletedAction(actionName, actionType, duration, startTime, property,
+                appStateHistory().during(startTime, duration), null);
+    }
+
+    // Only automatic launches use this path. A manual Action can have the same action_type.
+    void addLaunchAction(String actionName, String actionType, long duration, long startTime,
+                         HashMap<String, Object> property, String appLaunchType) {
+        recordCompletedAction(actionName, actionType, duration, startTime, property, null, appLaunchType);
     }
 
     private void recordCompletedAction(String actionName, String actionType, long duration, long startTime,
-                                       HashMap<String, Object> property, String appState) {
+                                       HashMap<String, Object> property, String appState, String appLaunchType) {
         long interactionTime = System.nanoTime();
         checkSessionRefresh(true);
         RUMViewContext viewContext = resolveActionRUMViewContext(actionType, startTime, duration);
@@ -562,6 +569,9 @@ public class FTRUMInnerManager {
         activeAction.setSessionStartReason(session.reason);
         activeAction.setClose(true);
         activeAction.setTags(FTRUMConfigManager.get().getRUMPublicDynamicTags());
+        if (appLaunchType != null) {
+            FTMetrics.rum().launch(actionType, duration, startTime, activeAction.getTags());
+        }
         activeAction.setDuration(duration);
         activeAction.setStartTime(startTime);
         // Immediate Actions use the API event time, independent of wall-clock adjustments or duration.
@@ -572,7 +582,8 @@ public class FTRUMInnerManager {
         }
         activeAction.setCollectType(checkSessionWillCollect(activeAction.getSessionId()));
         activeAction.frozenAppState = appState;
-        initAction(activeAction, true);
+        ActionBean completed = prepareAction(activeAction);
+        EventConsumerThreadPool.get().execute(() -> insertAction(completed, appLaunchType));
         if (isLaunchActionType(actionType)) {
             closeLaunchViewIfForegroundViewIsActive(duration);
         }
@@ -636,7 +647,8 @@ public class FTRUMInnerManager {
             }
             actionBean.setTags(FTRUMConfigManager.get().getRUMPublicDynamicTags());
             actionBean.setCollectType(checkSessionWillCollect(actionBean.getSessionId()));
-            initAction(actionBean, false);
+            ActionBean pending = prepareAction(actionBean);
+            EventConsumerThreadPool.get().execute(() -> FTDataStoreManager.get().initSumAction(pending));
 //            this.lastUserActiveTime = activeAction.getStartTime();
 
             mHandler.removeCallbacks(mActionRecheckRunner);
@@ -1039,26 +1051,10 @@ public class FTRUMInnerManager {
      *
      * @param activeActionBean current active operation
      */
-    private void initAction(ActiveActionBean activeActionBean, boolean isAddAction) {
+    private ActionBean prepareAction(ActiveActionBean activeActionBean) {
         final ActionBean bean = activeActionBean.convertToActionBean();
         increaseAction(bean.getViewId());
-        if (isAddAction) {
-            EventConsumerThreadPool.get().execute(new Runnable() {
-                @Override
-                public void run() {
-                    insertAction(bean);
-                }
-            });
-        } else {
-            EventConsumerThreadPool.get().execute(new Runnable() {
-                @Override
-                public void run() {
-                    FTDataStoreManager.get().initSumAction(bean);
-                }
-            });
-        }
-
-
+        return bean;
     }
 
     /**
@@ -1257,6 +1253,7 @@ public class FTRUMInnerManager {
                 return;
             }
         }
+        FTMetrics.rum().issue(category, dateline);
         FTIssueInfo issue = new FTIssueInfo(
                 category,
                 errorType,
@@ -1281,6 +1278,7 @@ public class FTRUMInnerManager {
                                           AppState state,
                                           HashMap<String, Object> tags,
                                           HashMap<String, Object> fields) {
+        FTMetrics.rum().issue(FTIssueCategory.ANR, dateline);
         FTIssueInfo issue = createHistoricalAnrIssueInfo(stack, dateline, state);
         HashMap<String, Object> additionalFields =
                 issueFieldEnricher.provideAdditionalFields(issue);
@@ -1988,6 +1986,7 @@ public class FTRUMInnerManager {
         activeViewBean.networkSettledMetric.stop();
         attachViewTiming(activeViewBean);
         if (automaticView && activeView == activeViewBean) {
+            FTMetrics.rum().closePage(activeViewBean);
             ActiveActionBean action = activeAction;
             if (action != null && !action.isClose() && activeViewBean.getId().equals(action.getViewId())) {
                 action.setDuration(Math.max(0, activeViewBean.getStartTime()
@@ -2256,6 +2255,10 @@ public class FTRUMInnerManager {
     }
 
     private void insertAction(ActionBean bean) {
+        insertAction(bean, null);
+    }
+
+    private void insertAction(ActionBean bean, String appLaunchType) {
         HashMap<String, Object> tags = bean.getTags();
         tags.put(Constants.KEY_RUM_VIEW_NAME, bean.getViewName());
         tags.put(Constants.KEY_RUM_VIEW_REFERRER, bean.getViewReferrer());
@@ -2271,8 +2274,13 @@ public class FTRUMInnerManager {
         fields.put(Constants.KEY_RUM_ACTION_RESOURCE_COUNT, bean.getResourceCount());
         fields.put(Constants.KEY_RUM_ACTION_ERROR_COUNT, bean.getErrorCount());
         fields.put(Constants.KEY_RUM_ACTION_DURATION, bean.getDuration());
-        fields.put(Constants.KEY_RUM_APP_STATE, bean.frozenAppState == null
-                ? AppStateHistory.UNKNOWN : bean.frozenAppState);
+        if (appLaunchType != null) {
+            fields.remove(Constants.KEY_RUM_APP_STATE);
+            fields.put(Constants.KEY_RUM_APP_LAUNCH_TYPE, appLaunchType);
+        } else {
+            fields.put(Constants.KEY_RUM_APP_STATE, bean.frozenAppState == null
+                    ? AppStateHistory.UNKNOWN : bean.frozenAppState);
+        }
         if (bean.isHasReplay()) {
             fields.put(Constants.KEY_HAS_REPLAY, true);
         }

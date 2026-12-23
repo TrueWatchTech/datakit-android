@@ -59,6 +59,7 @@ class FTAppStartCounter {
     private long processStartTimeline;
     private long firstActivityObservedTimeline;
     private boolean firstLaunchWarm;
+    private boolean backgroundAfterFirstActivity;
 
     /**
      * Cold start timeline timestamp used for reporting, unit: nanoseconds
@@ -150,7 +151,8 @@ class FTAppStartCounter {
                 + ",firstActivityGap:" + (firstActivityObservedTimeline > 0
                         ? firstActivityObservedTimeline - processStartTimeline : -1)
                 + ",launchFromBackground:" + launchFromBackground
-                + ",appLaunchType:" + getColdStartLaunchType());
+                + ",appLaunchType:" + (firstLaunchWarm
+                ? returnLaunchType(backgroundAfterFirstActivity) : getColdStartLaunchType()));
     }
 
     void checkFirstActivityPreCreate(long nanoTimeLine) {
@@ -204,7 +206,7 @@ class FTAppStartCounter {
         if (firstLaunchWarm) {
             long duration = coldStartDuration;
             coldStartDuration = 0;
-            FTAutoTrack.putRUMWarmLaunchPerformance(duration, coldStartTimeLine);
+            warmStart(duration, coldStartTimeLine, backgroundAfterFirstActivity);
             return;
         }
 
@@ -251,16 +253,24 @@ class FTAppStartCounter {
      *
      * @param hotStartDuration Hot start duration, unit: nanoseconds
      */
-    void hotStart(long hotStartDuration, long startTime) {
+    void hotStart(long hotStartDuration, long startTime, boolean interrupted) {
         if (!isValidLaunchDuration(hotStartDuration)) return;
-        FTAutoTrack.putRUMLaunchPerformance(false, hotStartDuration, startTime);
+        FTAutoTrack.putRUMReturnLaunchPerformance(ActionSourceType.LAUNCH_HOT,
+                hotStartDuration, startTime, returnLaunchType(interrupted));
         LogUtils.d(TAG, "hotStart:" + hotStartDuration);
     }
 
-    void warmStart(long duration, long startTime) {
+    void warmStart(long duration, long startTime, boolean interrupted) {
         if (!isValidLaunchDuration(duration)) return;
-        FTAutoTrack.putRUMWarmLaunchPerformance(duration, startTime);
+        FTAutoTrack.putRUMReturnLaunchPerformance(ActionSourceType.LAUNCH_WARM,
+                duration, startTime, returnLaunchType(interrupted));
         LogUtils.d(TAG, "warmStart:" + duration);
+    }
+
+    // The background wait before a return is outside the warm/hot launch.
+    private static String returnLaunchType(boolean interrupted) {
+        return interrupted ? Constants.APP_LAUNCH_TYPE_FOREGROUND_AND_BACKGROUND
+                : Constants.APP_LAUNCH_TYPE_FOREGROUND;
     }
 
     boolean hasCompletedFirstDraw() {
@@ -363,6 +373,8 @@ class FTAppStartCounter {
     void onAppBackground() {
         if (!firstDrawDone.get()) {
             backgroundDuringLaunch = true;
+            // A delayed first Activity starts a new warm interval, even for a background-origin process.
+            if (firstActivityObservedTimeline > 0) backgroundAfterFirstActivity = true;
         }
     }
 

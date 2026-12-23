@@ -192,6 +192,7 @@ public class RUMTest extends FTBaseTest {
                 lineProtocolData.getTagAsString(Constants.KEY_RUM_ACTION_TYPE));
         Assert.assertEquals(Constants.APP_LAUNCH_TYPE_BACKGROUND,
                 lineProtocolData.getField(Constants.KEY_RUM_APP_LAUNCH_TYPE));
+        Assert.assertNull(lineProtocolData.getField(Constants.KEY_RUM_APP_STATE));
     }
 
     @Test
@@ -246,7 +247,7 @@ public class RUMTest extends FTBaseTest {
     }
 
     @Test
-    public void hotLaunchActionDoesNotAddLaunchTypeTest() throws Exception {
+    public void hotLaunchIgnoresColdBackgroundOriginTest() throws Exception {
         Whitebox.invokeMethod(FTAutoTrack.class, "putRUMLaunchPerformance",
                 false, DURATION, Utils.getCurrentNanoTime(), null, null, null, true);
         waitEventConsumeInThreadPool();
@@ -260,7 +261,9 @@ public class RUMTest extends FTBaseTest {
         LineProtocolData lineProtocolData = new LineProtocolData(data.getDataString());
         Assert.assertEquals(Constants.ACTION_TYPE_LAUNCH_HOT,
                 lineProtocolData.getTagAsString(Constants.KEY_RUM_ACTION_TYPE));
-        Assert.assertNull(lineProtocolData.getField(Constants.KEY_RUM_APP_LAUNCH_TYPE));
+        Assert.assertEquals(Constants.APP_LAUNCH_TYPE_FOREGROUND,
+                lineProtocolData.getField(Constants.KEY_RUM_APP_LAUNCH_TYPE));
+        Assert.assertNull(lineProtocolData.getField(Constants.KEY_RUM_APP_STATE));
     }
 
     /**

@@ -834,7 +834,7 @@ public class FTSDKConfig {
     /**
      * Set local DataKit-compatible filter rules.
      * <p>
-     * Supported categories in the Android SDK are {@code logging} and {@code rum}.
+     * Supported categories in the Android SDK are {@code logging}, {@code rum} and {@code metric}.
      * Local filters are applied after {@link LineDataModifier} and before local cache writes,
      * together with remote filters. A matched rule means the data point will be dropped.
      *

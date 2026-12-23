@@ -11,6 +11,30 @@ TrueWatchTech Application Monitoring can collect metric data from various Androi
 
  [TrueWatchTech SDK Android Demo](https://github.com/TrueWatchTech/truewatch-app-demo/tree/master/src/android/demo)   
 
+### Check SDK initialization
+
+`FTSdk.isInitialized()` returns `true` once the base SDK finishes installing in the current process. It returns `false` before or during installation, after a failed or skipped installation, and after `FTSdk.shutDown()`. A successful reinstall restores `true`.
+
+You can call it from any thread. The check is silent and does not start data collection or uploads. Enabling RUM, logging or tracing, clearing cached data, and losing network connectivity do not affect the result.
+
+The examples assume `config` is an `FTSDKConfig` and one caller controls installation. If several threads can install the SDK, coordinate them in your app because the check and installation are separate operations.
+
+**Java**
+
+```java
+if (!FTSdk.isInitialized()) {
+    FTSdk.install(config);
+}
+```
+
+**Kotlin**
+
+```kotlin
+if (!FTSdk.isInitialized()) {
+    FTSdk.install(config)
+}
+```
+
 ## Documentation
  [Documentation Center](https://docs.truewatch.com/real-user-monitoring/android/app-access/)   
 

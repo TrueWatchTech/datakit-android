@@ -75,12 +75,17 @@ def main():
             time.sleep(.2)
         raise AssertionError("Activity did not resume without a provider probe")
 
+    def assert_launch_type(line, expected):
+        assert f'app_launch_type="{expected}"' in line, line
+        assert "app_state=" not in line, line
+
     def completed(expected):
         report = wait_for(lambda s: s["first_draw_done"] and len(s["cold_actions"]) == 1,
                           "cold Action must complete and reach local storage")
         assert report["launch_type"] == expected, report
         action = report["cold_actions"][0]
         assert action["launch_type"] == expected, report
+        assert_launch_type(action["line_protocol"], expected)
         duration = re.search(r"(?:[, ])duration=(\d+)(?:i)?(?:[, ]|$)", action["line_protocol"])
         assert duration, action
         action["duration_ns"] = int(duration.group(1))
@@ -132,11 +137,12 @@ def main():
             assert duration, line
             return int(duration.group(1))
 
-        def assert_warm(report):
+        def assert_warm(report, expected="foreground"):
             line = report["warm_actions"][0]
             assert "view_name=ApplicationLaunch" in line, line
+            assert_launch_type(line, expected)
             for field in ("app_pre_application_init_time", "app_application_init_time",
-                          "app_first_frame_init_time", "app_launch_type"):
+                          "app_first_frame_init_time"):
                 assert field + "=" not in line, line
             duration = duration_ns(line)
             assert duration > 0, line
@@ -210,7 +216,26 @@ def main():
         hot = stored((1, 1, 1), "reusing the existing Activity should report hot once")
         assert hot["pid"] == initial["pid"], hot
         assert sum(e["event"] == "created" for e in hot["events"]) == 2, hot
+        assert_launch_type(hot["hot_actions"][0], "foreground")
         save_result("reuse_activity_after_background", hot, duration_ns=duration_ns(hot["hot_actions"][0]))
+
+        reset()
+        start(wait_for_window=True)
+        initial = completed("foreground")
+        control("finish_activity")
+        wait_for(lambda s: not s["foreground"] and any(e["event"] == "destroyed" for e in s["events"]),
+                 "initial Activity destroyed before interrupted warm launch")
+        start(gated=True)
+        wait_for(lambda s: s["foreground"] and counts(s) == (1, 0, 0), "warm first draw held")
+        run("shell", "input", "keyevent", "KEYCODE_HOME")
+        wait_for(lambda s: not s["foreground"], "warm launch interrupted before first draw")
+        start(gated=True)
+        wait_for(lambda s: s["foreground"], "return to unfinished warm launch")
+        control("release")
+        interrupted = stored((1, 1, 0), "one mixed warm launch after return")
+        assert interrupted["pid"] == initial["pid"], interrupted
+        assert sum(e["event"] == "created" for e in interrupted["events"]) == 2, interrupted
+        save_result("interrupted_warm_launch", interrupted, duration_ns=assert_warm(interrupted, MIXED))
 
         reset()
         start(gated=True)
@@ -254,6 +279,7 @@ def main():
         warm = wait_for(lambda s: len(s["hot_actions"]) == 1, "one hot Action after background")
         assert len(warm["cold_actions"]) == 1 and warm["current_activity"], warm
         assert warm["app_state"] == "run", warm
+        assert_launch_type(warm["hot_actions"][0], "foreground")
         assert re.search(r"(?:[, ])duration=[1-9]\d*(?:i)?(?:[, ]|$)", warm["hot_actions"][0]), warm
         control("repeat_hook")
         run("shell", "input", "keyevent", "KEYCODE_HOME")

@@ -59,8 +59,9 @@ public class FTSdk {
      * if changed please also change the corresponding values in the plugin
      */
     public static final String AGENT_VERSION = BuildConfig.FT_SDK_VERSION;// Current SDK version
-    private static FTSdk mFtSdk;
+    private static volatile FTSdk mFtSdk;
     private final FTSDKConfig mFtSDKConfig;
+    private volatile boolean initialized;
     private FTRemoteConfigManager mRemoteConfigManager;
     private String pendingRemoteConfigAppId;
 
@@ -103,10 +104,13 @@ public class FTSdk {
                 }
                 FTActivityManager.get();
                 FTEarlyCrashTracker.get().initialize(FTApplication.getApplication(), sdkStartTimeNs);
-                mFtSdk = new FTSdk(ftSDKConfig);
+                FTSdk sdk = new FTSdk(ftSDKConfig);
+                mFtSdk = sdk;
                 ftSDKConfig.isMainProcess = Utils.isMainProcess();
-                mFtSdk.initFTConfig(ftSDKConfig);
+                sdk.initFTConfig(ftSDKConfig);
+                FTMetrics.getInstance().install(ftSDKConfig);
                 FTAutoTrack.restartLifecycleIfStopped();
+                sdk.initialized = true;
             }
         } catch (Exception e) {
             LogUtils.e(TAG, "initFTConfig fail:\n" + LogUtils.getStackTraceString(e));
@@ -114,9 +118,21 @@ public class FTSdk {
     }
 
     /**
-     * Returns the installed SDK instance.
+     * Returns whether the base SDK has finished installing in the current process.
+     * Safe to call from any thread, including before {@link #install(FTSDKConfig)}.
+     * This check does not wait for installation or require RUM, logging, trace or a network connection.
      *
-     * @return SDK instance, or null when {@link #install(FTSDKConfig)} has not succeeded
+     * @return true after a successful installation and until {@link #shutDown()}
+     */
+    public static boolean isInitialized() {
+        FTSdk sdk = mFtSdk;
+        return sdk != null && sdk.initialized;
+    }
+
+    /**
+     * Returns the current SDK instance. Use {@link #isInitialized()} to check installation success.
+     *
+     * @return SDK instance, or null when no instance is available
      */
     public static synchronized FTSdk get() {
         if (mFtSdk == null) {
@@ -125,13 +141,10 @@ public class FTSdk {
         return mFtSdk;
     }
 
-    /**
-     * Check installation status.
-     *
-     * @return true when the SDK has been installed
-     */
+    // Internal callers may need the configuration while installation is still in progress.
     static boolean checkInstallState() {
-        return mFtSdk != null && mFtSdk.mFtSDKConfig != null;
+        FTSdk sdk = mFtSdk;
+        return sdk != null && sdk.mFtSDKConfig != null;
     }
 
     /**
@@ -139,6 +152,7 @@ public class FTSdk {
      * To resume collection, install the SDK again and initialize the required features.
      */
     public static void shutDown() {
+        FTMetrics.getInstance().release();
         FTAutoTrack.stopLifecycle();
         FTVisitorIdManager.get().stop();
         FTURLConnectionResourceReporter.shutdown();
@@ -176,7 +190,15 @@ public class FTSdk {
      * Clear unreported cached data
      */
     public static void clearAllData() {
+        FTMetrics.getInstance().clearPending();
         FTDataStoreManager.get().delete();
+    }
+
+    /** Select optional RUM tags for subsequent metrics. Metrics also work without RUM. */
+    public static void initMetricsWithConfig(@NonNull FTMetricsConfig config) {
+        if (config != null && checkInstallState()) {
+            FTMetrics.getInstance().configure(config);
+        }
     }
 
     /**
@@ -389,6 +411,7 @@ public class FTSdk {
             HashMap<String, Object> hashMap = new HashMap<>();
             hashMap.put(Constants.KEY_DEVICE_UUID, uuid);
             FTTrackInner.getInstance().appendInternalGlobalContext(hashMap);
+            FTMetrics.getInstance().onDeviceChanged(enableAccessAndroidID, hashMap.get(Constants.KEY_DEVICE_UUID));
         }
     }
 
@@ -525,12 +548,14 @@ public class FTSdk {
 
 
     /**
-     * Schedules an asynchronous upload of cached Log and RUM data after installation,
+     * Schedules an asynchronous upload of cached Log, RUM and metric data after installation,
      * including when automatic sync is disabled. Returning from this call does not confirm delivery.
      */
     public static void flushSyncData() {
         if (checkInstallState()) {
-            SyncTaskManager.get().executePoll();
+            if (!FTMetrics.getInstance().flushAfterPendingWrites()) {
+                SyncTaskManager.get().executePoll();
+            }
         }
     }
 

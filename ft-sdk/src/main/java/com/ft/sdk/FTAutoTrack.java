@@ -647,7 +647,7 @@ public class FTAutoTrack {
                                         HashMap<String, Long> firstFrameInit,
                                         boolean launchFromBackground) {
         putRUMLaunchPerformance(isCold, duration, startTime, preApplicationInit, applicationInit,
-                firstFrameInit, launchFromBackground ? Constants.APP_LAUNCH_TYPE_BACKGROUND
+                firstFrameInit, isCold && launchFromBackground ? Constants.APP_LAUNCH_TYPE_BACKGROUND
                         : Constants.APP_LAUNCH_TYPE_FOREGROUND);
     }
 
@@ -660,9 +660,9 @@ public class FTAutoTrack {
                 duration, startTime, preApplicationInit, applicationInit, firstFrameInit, appLaunchType);
     }
 
-    static void putRUMWarmLaunchPerformance(long duration, long startTime) {
-        putRUMLaunchPerformance(ActionSourceType.LAUNCH_WARM, duration, startTime,
-                null, null, null, null);
+    static void putRUMReturnLaunchPerformance(ActionSourceType sourceType, long duration, long startTime,
+                                              String appLaunchType) {
+        putRUMLaunchPerformance(sourceType, duration, startTime, null, null, null, appLaunchType);
     }
 
     private static void putRUMLaunchPerformance(ActionSourceType sourceType, long duration, long startTime,
@@ -678,90 +678,29 @@ public class FTAutoTrack {
                 : isWarm ? Constants.ACTION_NAME_LAUNCH_WARM : Constants.ACTION_NAME_LAUNCH_HOT;
         FTRUMConfigManager manager = FTRUMConfigManager.get();
         FTActionTrackingHandler handler = manager.getConfig().getActionTrackingHandler();
+        HashMap<String, Object> actionProperty;
         if (handler != null) {
             HandlerAction action = handler.resolveHandlerAction(new ActionEventWrapper(null, sourceType, null));
-
-            if (action != null) {
-                HashMap<String, Object> actionProperty = RUMCustomKeys.userProperties(action.getProperty());
-                if (isCold) {
-                    addLaunchType(actionProperty, appLaunchType);
-
-                    // Handle preApplicationInit
-                    if (preApplicationInit != null) {
-                        String jsonStr = Utils.hashMapObjectToJson(preApplicationInit);
-                        if (jsonStr != null && !jsonStr.isEmpty()) {
-                            actionProperty.put(Constants.KEY_RUM_APP_PRE_APPLICATION_INIT_TIME, jsonStr);
-                        }
-                    }
-
-                    // Handle applicationInit
-                    if (applicationInit != null) {
-                        String jsonStr = Utils.hashMapObjectToJson(applicationInit);
-                        if (jsonStr != null && !jsonStr.isEmpty()) {
-                            actionProperty.put(Constants.KEY_RUM_APP_APPLICATION_INIT_TIME, jsonStr);
-                        }
-                    }
-
-                    // Handle firstFrameInit
-                    if (firstFrameInit != null) {
-                        String jsonStr = Utils.hashMapObjectToJson(firstFrameInit);
-                        if (jsonStr != null && !jsonStr.isEmpty()) {
-                            actionProperty.put(Constants.KEY_RUM_APP_FIRST_FRAME_INIT_TIME, jsonStr);
-                        }
-                    }
-                }
-                FTRUMInnerManager.get().addAction(
-                        action.getActionName(),
-                        actionType,
-                        duration, startTime, actionProperty);
-
-            }
+            if (action == null) return;
+            actionName = action.getActionName();
+            actionProperty = RUMCustomKeys.userProperties(action.getProperty());
         } else {
-            HashMap<String, Object> actionProperty = null;
-
-            // Check if any map is not null
-            if (isCold || preApplicationInit != null || applicationInit != null || firstFrameInit != null) {
-                actionProperty = RUMCustomKeys.newMap();
-                if (isCold) {
-                    addLaunchType(actionProperty, appLaunchType);
-                }
-
-                // Handle preApplicationInit
-                if (preApplicationInit != null) {
-                    String jsonStr = Utils.hashMapObjectToJson(preApplicationInit);
-                    if (jsonStr != null && !jsonStr.isEmpty()) {
-                        actionProperty.put(Constants.KEY_RUM_APP_PRE_APPLICATION_INIT_TIME, jsonStr);
-                    }
-                }
-
-                // Handle applicationInit
-                if (applicationInit != null) {
-                    String jsonStr = Utils.hashMapObjectToJson(applicationInit);
-                    if (jsonStr != null && !jsonStr.isEmpty()) {
-                        actionProperty.put(Constants.KEY_RUM_APP_APPLICATION_INIT_TIME, jsonStr);
-                    }
-                }
-
-                // Handle firstFrameInit
-                if (firstFrameInit != null) {
-                    String jsonStr = Utils.hashMapObjectToJson(firstFrameInit);
-                    if (jsonStr != null && !jsonStr.isEmpty()) {
-                        actionProperty.put(Constants.KEY_RUM_APP_FIRST_FRAME_INIT_TIME, jsonStr);
-                    }
-                }
-            }
-
-            FTRUMInnerManager.get().addAction(
-                    actionName,
-                    actionType,
-                    duration, startTime, actionProperty);
+            actionProperty = RUMCustomKeys.newMap();
         }
+        if (isCold || handler == null) {
+            addLaunchPhase(actionProperty, Constants.KEY_RUM_APP_PRE_APPLICATION_INIT_TIME, preApplicationInit);
+            addLaunchPhase(actionProperty, Constants.KEY_RUM_APP_APPLICATION_INIT_TIME, applicationInit);
+            addLaunchPhase(actionProperty, Constants.KEY_RUM_APP_FIRST_FRAME_INIT_TIME, firstFrameInit);
+        }
+        FTRUMInnerManager.get().addLaunchAction(actionName, actionType, duration, startTime,
+                actionProperty, appLaunchType);
     }
 
-    private static void addLaunchType(HashMap<String, Object> actionProperty, String appLaunchType) {
-        actionProperty.put(Constants.KEY_RUM_APP_LAUNCH_TYPE, appLaunchType);
+    private static void addLaunchPhase(HashMap<String, Object> property, String key, HashMap<String, Long> phase) {
+        if (phase == null) return;
+        String json = Utils.hashMapObjectToJson(phase);
+        if (json != null && !json.isEmpty()) property.put(key, json);
     }
-
 
     public static void putRUMLaunchPerformance(boolean isCold, long duration, long startTime) {
         putRUMLaunchPerformance(isCold, duration, startTime, null, null, null);

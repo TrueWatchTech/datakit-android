@@ -1,0 +1,37 @@
+apply plugin: 'com.android.application'
+android {
+    namespace 'com.ft.fixture.nativecompat'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+    defaultConfig {
+        applicationId 'com.ft.fixture.nativecompat'
+        minSdk 23
+        targetSdk 34
+        externalNativeBuild.cmake {
+            arguments '-DANDROID_STL=none', '-DCMAKE_JOB_POOLS=compile=2;link=1', '-DCMAKE_JOB_POOL_COMPILE=compile', '-DCMAKE_JOB_POOL_LINK=link'
+        }
+    }
+    flavorDimensions 'engine'
+    productFlavors {
+        v114 { dimension 'engine'; versionCode 1104; versionName '1.1.4' }
+        previous { dimension 'engine'; versionCode 1105; versionName '1.1.5-prev' }
+        fixed { dimension 'engine'; versionCode 1106; versionName '1.1.5-fixed' }
+    }
+    externalNativeBuild.cmake {
+        path file('src/main/cpp/CMakeLists.txt')
+        version '3.22.1'
+    }
+    buildTypes {
+        release {
+            debuggable false
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+            ndk { debugSymbolLevel 'FULL' }
+        }
+    }
+}
+dependencies {
+    v114Implementation files('../v114.aar')
+    previousImplementation files('../previous.aar')
+    fixedImplementation files('../fixed.aar')
+}

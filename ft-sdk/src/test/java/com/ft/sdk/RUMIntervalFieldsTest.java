@@ -1,5 +1,9 @@
 package com.ft.sdk;
 
+import android.app.Activity;
+import android.os.Looper;
+import android.view.View;
+
 import com.ft.sdk.garble.bean.*;
 import com.ft.sdk.garble.threadpool.*;
 import com.ft.sdk.garble.utils.Constants;
@@ -8,7 +12,11 @@ import com.ft.sdk.garble.utils.Utils;
 import com.ft.sdk.internal.issue.FTIssueFieldEnricher;
 import org.junit.*;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.LooperMode;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import java.lang.reflect.*;
@@ -447,39 +455,159 @@ public class RUMIntervalFieldsTest {
         assertEquals("unknown", fields.get("action").get("app_state"));
     }
 
-    @Test public void warmLaunchUsesLaunchViewAndSerializesOnlyItsRebasedInterval() throws Exception {
-        Field configField = FTRUMConfigManager.class.getDeclaredField("config");
-        configField.setAccessible(true);
-        Object oldConfig = configField.get(FTRUMConfigManager.get());
-        FTRUMConfig config = new FTRUMConfig().setRumAppId("warm-test");
+    @Test public void automaticLaunchesUseOnlyLaunchTypeWithOrWithoutHandler() throws Exception {
+        FTRUMConfig config = new FTRUMConfig().setRumAppId("launch-test");
+        Object oldConfig = replace(FTRUMConfigManager.class, FTRUMConfigManager.get(), "config", config);
         FTRUMInnerManager shared = FTRUMInnerManager.get();
         try {
-            for (boolean customHandler : new boolean[]{false, true}) {
-                config.setActionTrackingHandler(customHandler ? event -> {
-                    assertEquals(ActionSourceType.LAUNCH_WARM, event.getSourceType());
-                    return new HandlerAction("custom warm");
+            shared.initParams(config);
+            FTAppStartCounter counter = FTAppStartCounter.get();
+            for (boolean custom : new boolean[]{false, true}) {
+                config.setActionTrackingHandler(custom ? event -> {
+                    HashMap<String, Object> property = new HashMap<>();
+                    property.put("app_state", "invalid");
+                    property.put("app_launch_type", "invalid");
+                    property.put("section", "home");
+                    return new HandlerAction("custom " + event.getSourceType(), property);
                 } : null);
-                configField.set(FTRUMConfigManager.get(), config);
-                shared.initParams(config);
-                queuedEvents.clear();
-                FTAutoTrack.putRUMWarmLaunchPerformance(200, 100);
-                queuedEvents.get(queuedEvents.size() - 1).run();
-                assertEquals(Constants.ACTION_TYPE_LAUNCH_WARM, tags.get("action").get("action_type"));
-                assertEquals(customHandler ? "custom warm" : Constants.ACTION_NAME_LAUNCH_WARM,
-                        tags.get("action").get("action_name"));
-                assertEquals(Constants.VIEW_NAME_APPLICATION_LAUNCH, tags.get("action").get("view_name"));
-                assertEquals(200L, fields.get("action").get("duration"));
-                assertEquals("foreground", fields.get("action").get("app_state"));
-                for (String key : new String[]{"app_launch_type", "app_pre_application_init_time",
-                        "app_application_init_time", "app_first_frame_init_time"}) {
-                    assertFalse(fields.get("action").containsKey(key));
-                    assertFalse(tags.get("action").containsKey(key));
+                HashMap<String, Long> phase = new HashMap<>();
+                phase.put("duration", 50L);
+                for (String launchType : new String[]{"foreground", "background", "foreground_and_background"}) {
+                    FTAutoTrack.putRUMLaunchPerformance(true, 200, 100, phase, phase, phase, launchType);
+                    assertLaunch("launch_cold", launchType, custom ? "custom LAUNCH_COLD" : Constants.ACTION_NAME_LAUNCH_COLD);
+                }
+                for (boolean interrupted : new boolean[]{false, true}) {
+                    String expected = interrupted ? "foreground_and_background" : "foreground";
+                    counter.warmStart(200, 100, interrupted);
+                    assertLaunch("launch_warm", expected, custom ? "custom LAUNCH_WARM" : Constants.ACTION_NAME_LAUNCH_WARM);
+                    counter.hotStart(200, 100, interrupted);
+                    assertLaunch("launch_hot", expected, custom ? "custom LAUNCH_HOT" : Constants.ACTION_NAME_LAUNCH_HOT);
                 }
             }
         } finally {
             shared.release();
-            configField.set(FTRUMConfigManager.get(), oldConfig);
+            replace(FTRUMConfigManager.class, FTRUMConfigManager.get(), "config", oldConfig);
         }
+    }
+
+    private void assertLaunch(String actionType, String expected, String name) {
+        assertLaunchClassification(actionType, expected);
+        assertEquals(name, tags.get("action").get("action_name"));
+        assertEquals(200L, fields.get("action").get("duration"));
+        assertEquals(name.startsWith("custom") ? "home" : null, fields.get("action").get("section"));
+        for (String key : new String[]{"app_pre_application_init_time",
+                "app_application_init_time", "app_first_frame_init_time"}) {
+            assertEquals("launch_cold".equals(actionType), fields.get("action").containsKey(key));
+        }
+    }
+
+    private void assertLaunchClassification(String actionType, String expected) {
+        fields.clear();
+        queuedEvents.get(queuedEvents.size() - 1).run();
+        queuedEvents.clear();
+        assertEquals(actionType, tags.get("action").get("action_type"));
+        assertEquals(Constants.VIEW_NAME_APPLICATION_LAUNCH, tags.get("action").get("view_name"));
+        assertEquals(expected, fields.get("action").get("app_launch_type"));
+        assertFalse(tags.get("action").containsKey("app_launch_type"));
+        assertFalse(fields.get("action").containsKey("app_state"));
+        assertFalse(tags.get("action").containsKey("app_state"));
+        assertFalse(lines.get("action").contains("app_state="));
+        assertTrue(lines.get("action").contains("app_launch_type=\"" + expected + "\""));
+    }
+
+    @Test public void delayedFirstWarmCountsOnlyBackgroundAfterActivityCreation() throws Exception {
+        FTRUMConfig config = new FTRUMConfig().setRumAppId("launch-test");
+        Object oldConfig = replace(FTRUMConfigManager.class, FTRUMConfigManager.get(), "config", config);
+        FTRUMInnerManager shared = FTRUMInnerManager.get();
+        FTAppStartCounter singleton = FTAppStartCounter.get();
+        try {
+            shared.initParams(config);
+            Constructor<FTAppStartCounter> ctor = FTAppStartCounter.class.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            for (boolean interrupted : new boolean[]{false, true}) {
+                FTAppStartCounter counter = ctor.newInstance();
+                long origin = TimeUnit.SECONDS.toNanos(1);
+                replace(FTAppStartCounter.class, counter, "processStartTimeline", origin);
+                replace(FTAppStartCounter.class, counter, "launchFromBackground", true);
+                counter.onAppBackground();
+                long created = origin + TimeUnit.SECONDS.toNanos(12);
+                counter.checkFirstActivityPreCreate(created);
+                counter.onAppForeground();
+                if (interrupted) {
+                    counter.onAppBackground();
+                    counter.onAppForeground();
+                }
+                counter.coldStart(created + 200);
+                counter.onAppBackground();
+                counter.checkToReUpload();
+                assertLaunchClassification("launch_warm", interrupted ? "foreground_and_background" : "foreground");
+                assertEquals(200L, fields.get("action").get("duration"));
+            }
+        } finally {
+            singleton.appStateMonitor.setLaunchCounter(singleton);
+            shared.release();
+            replace(FTRUMConfigManager.class, FTRUMConfigManager.get(), "config", oldConfig);
+        }
+    }
+
+    @Test @LooperMode(LooperMode.Mode.PAUSED)
+    public void backgroundDuringPendingReturnIsScopedToThatLaunch() throws Exception {
+        FTRUMConfig config = new FTRUMConfig().setRumAppId("launch-test").setEnableTraceUserAction(true);
+        Object oldConfig = replace(FTRUMConfigManager.class, FTRUMConfigManager.get(), "config", config);
+        FTRUMInnerManager shared = FTRUMInnerManager.get();
+        FTAppStartCounter counter = FTAppStartCounter.get();
+        Field done = FTAppStartCounter.class.getDeclaredField("firstDrawDone");
+        done.setAccessible(true);
+        java.util.concurrent.atomic.AtomicBoolean firstDraw = (java.util.concurrent.atomic.AtomicBoolean) done.get(counter);
+        boolean wasDone = firstDraw.getAndSet(true);
+        LifeCircleTraceCallback life = new LifeCircleTraceCallback();
+        ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup();
+        Activity page = controller.get();
+        try {
+            shared.initParams(config);
+            life.onForegroundRestored(Collections.singletonList(page), Collections.singletonList(page));
+            life.onEnterBackground();
+            replace(LifeCircleTraceCallback.class, life, "alreadySleep", true);
+            life.onPreStart(page);
+            life.onEnterBackground();
+            life.onPreStart(page);
+            life.onPostResume(page);
+            assertLaunchClassification("launch_hot", "foreground_and_background");
+
+            life.onEnterBackground();
+            replace(LifeCircleTraceCallback.class, life, "alreadySleep", true);
+            life.onPreStart(page);
+            life.onPostResume(page);
+            assertLaunchClassification("launch_hot", "foreground");
+
+            life.onPostDestroy(page);
+            life.onEnterBackground();
+            life.onPreOnCreate(page);
+            life.onPreStart(page);
+            life.onPostResume(page);
+            life.cancelFirstFrame(page);
+            life.onEnterBackground();
+            life.onPreStart(page);
+            life.onPostResume(page);
+            page.findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertLaunchClassification("launch_warm", "foreground_and_background");
+        } finally {
+            life.release();
+            controller.pause().stop().destroy();
+            firstDraw.set(wasDone);
+            shared.release();
+            replace(FTRUMConfigManager.class, FTRUMConfigManager.get(), "config", oldConfig);
+        }
+    }
+
+    @Test public void manualActionUsingLaunchTypeKeepsItsCallState() throws Exception {
+        long now = Utils.getCurrentNanoTime();
+        advanceTo(now + TimeUnit.SECONDS.toNanos(1));
+        rum.addDiscreteAction("manual", "launch_hot", 200, null);
+        queuedEvents.get(queuedEvents.size() - 1).run();
+        assertEquals("foreground", fields.get("action").get("app_state"));
+        assertFalse(fields.get("action").containsKey("app_launch_type"));
     }
 
     @Test public void queuedAutomaticCrashKeepsEventStateWithoutRewindingCurrentState() throws Exception {

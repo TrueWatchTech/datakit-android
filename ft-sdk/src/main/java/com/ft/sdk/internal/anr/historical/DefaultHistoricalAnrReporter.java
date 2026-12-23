@@ -57,9 +57,6 @@ final class DefaultHistoricalAnrReporter implements HistoricalAnrReporter {
     @Override
     public ReportResult report(ProcessExitRecord exit, HistoricalRumContext context,
                                String stack, String eventDedupeKey) {
-        if (context.getCollectType() == CollectType.NOT_COLLECT) {
-            return ReportResult.ALREADY_EXISTS;
-        }
         // Exit importance describes process termination, not the blocking onset.
         // Without an onset snapshot, do not label it as the Error's occurrence state.
         AppState state = AppState.UNKNOWN;
@@ -81,6 +78,10 @@ final class DefaultHistoricalAnrReporter implements HistoricalAnrReporter {
         long occurredAtNs = exit.getTimestampMs() * 1_000_000L;
         if (issueFieldsEnricher != null) {
             issueFieldsEnricher.enrich(stack, occurredAtNs, state, tags, fields);
+        }
+        // Enrichment also delivers the Issue callback and stability metric for unsampled runs.
+        if (context.getCollectType() == CollectType.NOT_COLLECT) {
+            return ReportResult.ALREADY_EXISTS;
         }
 
         boolean closeView = !context.isViewClosed();

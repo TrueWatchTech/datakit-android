@@ -41,7 +41,9 @@ public class FTLegacyLaunchLifecycleTest {
             Whitebox.setInternalState(counter, field, 0L);
         }
         for (String field : new String[]{"legacyActivityObserved", "foregroundDuringLaunch",
-                "backgroundDuringLaunch", "launchFromBackground"}) Whitebox.setInternalState(counter, field, false);
+                "backgroundDuringLaunch", "backgroundAfterFirstActivity", "launchFromBackground"}) {
+            Whitebox.setInternalState(counter, field, false);
+        }
         Whitebox.setInternalState(FTRUMConfigManager.get(), "config", (Object) null);
         Whitebox.setInternalState(FTActivityLifecycleCallbacks.class, "activityCount", 0);
         callbacks = new FTActivityLifecycleCallbacks();
@@ -93,10 +95,14 @@ public class FTLegacyLaunchLifecycleTest {
         Assert.assertTrue((boolean) Whitebox.getInternalState(life, "mInited"));
         controller.pause().stop();
         Whitebox.setInternalState(life, "alreadySleep", true);
-        Whitebox.setInternalState(life, "startClockTimeNano", 0L);
-        controller.restart().start().resume();
+        controller.restart().start();
+        Object pending = Whitebox.getInternalState(life, "pendingHotStart");
+        Assert.assertNotNull(pending);
+        Assert.assertSame(controller.get(), Whitebox.getInternalState(pending, "activity"));
+        Assert.assertTrue((long) Whitebox.getInternalState(pending, "startClock") > 0);
+        controller.resume();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
-        Assert.assertTrue((long) Whitebox.getInternalState(life, "startClockTimeNano") > 0);
+        Assert.assertNull(Whitebox.getInternalState(life, "pendingHotStart"));
         Assert.assertFalse((boolean) Whitebox.getInternalState(life, "alreadySleep"));
         Assert.assertTrue(((Map<?, ?>) Whitebox.getInternalState(callbacks, "legacyResumes")).isEmpty());
     }

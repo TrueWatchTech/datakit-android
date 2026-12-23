@@ -74,6 +74,8 @@ public class FTRUMConfigManager {
         FTMonitorManager.get().initWithConfig(config);
         initRUMGlobalContext(config);
         FTTrackInner.getInstance().initRUMConfig(config);
+        // The pending launch and historical ANRs can be delivered before initWithConfig returns.
+        FTMetrics.getInstance().onRumInitialized(config);
         FTRUMInnerManager.get().initParams(config);
         boolean deferPreviousRumCleanup = config.isEnableTrackAppANR()
                 && ANRStrategy.shouldUseHistoricalAnr(Build.VERSION.SDK_INT);

@@ -29,6 +29,9 @@ The other gives a headless process 12 seconds before starting its first Activity
 checks the SDK's chosen origin, the real draw callback, and the stored Action payload.
 It also verifies warm launch after finishing and replacing an Activity in the same process,
 and hot launch when returning to the same Activity after 11 seconds in the background.
+The stored launch Actions must include `app_launch_type` and omit `app_state`. A normal
+warm or hot return reports `foreground`. Leaving again before a warm launch draws its
+first frame and then returning to complete it reports `foreground_and_background`.
 Finally, it holds a cold launch's first draw through 61 seconds in the background
 and checks that the stored Action retains its full duration and mixed classification.
 
