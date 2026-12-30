@@ -11,7 +11,7 @@ buildscript {
                 ftSessionReplay           : "0.1.11",
                 replayMiniAgentSupport    : "1.7.5",
                 ftPlugin                  : "1.3.10",
-                ftPluginBuildscript       : "1.3.9",
+                ftPluginBuildscript       : "1.3.10",
                 pluginMinAgentSupport     : "1.7.6",
                 ftNative                  : "1.1.6"
         ]
