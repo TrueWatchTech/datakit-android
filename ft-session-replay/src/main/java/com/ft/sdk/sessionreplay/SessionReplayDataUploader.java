@@ -11,8 +11,14 @@ import com.ft.sdk.sessionreplay.internal.storage.RawBatchEvent;
 import com.ft.sdk.sessionreplay.internal.storage.UploadResult;
 import com.ft.sdk.sessionreplay.model.MobileSegment;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.TypeAdapter;
+import com.google.gson.stream.JsonWriter;
 
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +48,7 @@ public class SessionReplayDataUploader implements IUploader{
     private static final String KEY_SESSION_ID = "session_id";
     private static final String KEY_VIEW_ID = "view_id";
 
+    private static final TypeAdapter<JsonElement> JSON = new Gson().getAdapter(JsonElement.class);
     private final BatchesToSegmentsMapper batchToSegmentsMapper;
     private final BytesCompressor compressor;
     private final InternalLogger internalLogger;
@@ -84,10 +91,8 @@ public class SessionReplayDataUploader implements IUploader{
         long end = -1;
         long recordsCount = 0;
         boolean hasFullSnapshot = false;
-        StringBuilder jsonString = new StringBuilder();
         for (int index = 0; index < serializedSegmentPair.size(); index++) {
             Pair<MobileSegment, JsonObject> segment = serializedSegmentPair.get(index);
-            jsonString.append(segment.second.toString()).append("\n");
             if (start == -1) {
                 start = segment.first.start;
             }
@@ -102,8 +107,17 @@ public class SessionReplayDataUploader implements IUploader{
             }
         }
 
-        byte[] segmentAsByteArray = jsonString.toString().getBytes();
-        byte[] compressedData = compressor.compressBytes(segmentAsByteArray);
+        BytesCompressor.CompressedData compressed = compressor.compress(stream -> {
+            OutputStreamWriter writer = new OutputStreamWriter(stream, StandardCharsets.UTF_8);
+            JsonWriter json = new JsonWriter(writer);
+            // Match JsonElement.toString() escaping and allow one root per NDJSON line.
+            json.setLenient(true);
+            for (Pair<MobileSegment, JsonObject> segment : serializedSegmentPair) {
+                JSON.write(json, segment.second);
+                writer.write('\n');
+            }
+            writer.flush();
+        });
 
         HashMap<String, String> fieldMap = new HashMap<>();
         fieldMap.put(KEY_START, start + "");
@@ -112,7 +126,7 @@ public class SessionReplayDataUploader implements IUploader{
         fieldMap.put(KEY_INDEX_IN_VIEW, 0 + "");//fixme Currently has no practical effect on mobile
         fieldMap.put(HAS_FULL_SNAPSHOT, hasFullSnapshot + "");
         fieldMap.put(KEY_SOURCE, "android");
-        fieldMap.put(KEY_RAW_SEGMENT_SIZE, segmentAsByteArray.length + "");
+        fieldMap.put(KEY_RAW_SEGMENT_SIZE, Long.toString(compressed.rawSize));
 
         fieldMap.put(KEY_ENV, context.getEnv());
         fieldMap.put(KEY_SDK_VERSION, context.getSdkVersion());
@@ -130,17 +144,18 @@ public class SessionReplayDataUploader implements IUploader{
         }
 
         HashMap<String, Pair<String, byte[]>> fileFileMap = new HashMap<>();
-        fileFileMap.put(KEY_SEGMENT, new Pair<>(viewId, compressedData));
+        fileFileMap.put(KEY_SEGMENT, new Pair<>(viewId, compressed.bytes));
 
         SessionReplayFormData formData = new SessionReplayFormData(fieldMap, fileFileMap);
         UploadResult result = callback.onRequest(formData);
+        // Shutdown cancelled the request. Leave the batch available for retry.
+        if (result == null) return null;
 
         if (result.isSuccess()) {
             internalLogger.d(TAG, "Session Upload Success. " + result.getPkgId()
                             + ",view_id:" + viewId
                             + contextString
                             + ",count:" + recordsCount + ",fullSnapshot:" + hasFullSnapshot
-//                     + (hasFullSnapshot ? "\n" + jsonString : "")
             );
         } else {
             internalLogger.e(TAG, "Session Upload Failed." + result.getPkgId() + ",view_id:"

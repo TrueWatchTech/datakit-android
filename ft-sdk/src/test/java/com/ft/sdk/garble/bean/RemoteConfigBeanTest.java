@@ -11,6 +11,38 @@ public class RemoteConfigBeanTest {
         com.ft.sdk.garble.utils.LogUtils.setDebug(false);
     }
 
+    @Test public void customMetricsUsePercentagesAndCacheTheCallbackOverride() throws Exception {
+        for (float value : new float[]{0f, .1f, 1f, 12.5f, 99.9f, 100f}) {
+            RemoteConfigBean bean = RemoteConfigBean.buildFromConfigJson(
+                    "{\"content\":{\"metricsSamplingRate\":" + value + ",\"extra\":true}}");
+            Assert.assertEquals(value, bean.getMetricsSamplingRate(), 0f);
+            bean.setMetricsSamplingRate(.25f);
+            JSONObject cached = new JSONObject(bean.toJsonString()).getJSONObject("content");
+            Assert.assertEquals(.25, cached.getDouble("metricsSamplingRate"), 0d);
+            Assert.assertFalse(cached.has("metricsSampleRate"));
+            Assert.assertTrue(cached.getBoolean("extra"));
+            Assert.assertEquals(.25f, RemoteConfigBean.buildFromConfigJson(bean.toJsonString())
+                    .getMetricsSamplingRate(), 0f);
+        }
+    }
+
+    @Test public void invalidMetricsRatesAreIgnoredWithoutAffectingOtherFields() {
+        for (String value : new String[]{"-1", "100.0000001", "1e100", "null", "\"20\"", "true"}) {
+            RemoteConfigBean bean = RemoteConfigBean.buildFromConfigJson(
+                    "{\"content\":{\"logSamplingRate\":10,\"metricsSamplingRate\":" + value + "}}");
+            Assert.assertTrue(bean.isValid());
+            Assert.assertNull(bean.getMetricsSamplingRate());
+            Assert.assertEquals(10f, bean.getLogSamplingRate(), .0001f);
+        }
+        RemoteConfigBean bean = RemoteConfigBean.buildFromConfigJson("{\"content\":{}}");
+        Assert.assertNull(bean.getMetricsSamplingRate());
+        bean.setMetricsSamplingRate(0);
+        for (float bad : new float[]{-1, 101, Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY}) {
+            Assert.assertThrows(IllegalArgumentException.class, () -> bean.setMetricsSamplingRate(bad));
+        }
+        Assert.assertEquals(0f, bean.getMetricsSamplingRate(), 0f);
+    }
+
     @Test
     public void parsesAndSerializesWebViewLogSwitch() throws Exception {
         RemoteConfigBean bean = RemoteConfigBean.buildFromConfigJson(

@@ -6,6 +6,7 @@
 
 package com.ft.sdk.sessionreplay.compose.internal.reflection
 
+import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.text.MultiParagraph
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -15,18 +16,12 @@ import java.lang.reflect.Modifier.isStatic
 internal object ComposeReflection {
     val WrappedCompositionClass = getClassSafe("androidx.compose.ui.platform.WrappedComposition")
 
-    val AbstractComposeViewClass = getClassSafe("androidx.compose.ui.platform.AbstractComposeView")
-    val CompositionField = AbstractComposeViewClass?.getDeclaredFieldSafe("composition")
+    val CompositionField = AbstractComposeView::class.java.getDeclaredFieldSafe("composition")
 
     val OwnerField = WrappedCompositionClass?.getDeclaredFieldSafe("owner")
 
     val LayoutNodeClass = getClassSafe("androidx.compose.ui.node.LayoutNode")
     val GetInteropViewMethod = LayoutNodeClass?.getDeclaredMethodSafe("getInteropView")
-    val NodesFieldOfLayoutNode = LayoutNodeClass?.getDeclaredFieldSafe("nodes")
-    val NodeChainClass = getClassSafe("androidx.compose.ui.node.NodeChain")
-    val HeadFieldOfNodeChain = NodeChainClass?.getDeclaredFieldSafe("head")
-    val ModifierNodeClass = getClassSafe("androidx.compose.ui.Modifier\$Node")
-    val ChildFieldOfModifierNode = ModifierNodeClass?.getDeclaredFieldSafe("child")
 
     val SemanticsNodeClass = getClassSafe("androidx.compose.ui.semantics.SemanticsNode")
     val LayoutNodeField = SemanticsNodeClass?.getDeclaredFieldSafe("layoutNode")
@@ -39,28 +34,27 @@ internal object ComposeReflection {
     val AndroidComposeViewClass = getClassSafe("androidx.compose.ui.platform.AndroidComposeView")
     val SemanticsOwner = AndroidComposeViewClass?.getDeclaredFieldSafe("semanticsOwner")
 
-    val TextStringSimpleElement = getClassSafe("androidx.compose.foundation.text.modifiers.TextStringSimpleElement")
-    val ColorProducerField = TextStringSimpleElement?.getDeclaredFieldSafe("color")
-    val TextStringSimpleElementOverflowField = TextStringSimpleElement?.getDeclaredFieldSafe("overflow")
-
     val BackgroundElementClass =
         getClassSafe("androidx.compose.foundation.BackgroundElement", isCritical = false)
             ?: getClassSafe("androidx.compose.foundation.Background", isCritical = false)
     val ColorField = BackgroundElementClass?.getDeclaredFieldSafe("color", isCritical = false)
     val ShapeField = BackgroundElementClass?.getDeclaredFieldSafe("shape", isCritical = false)
 
-    val DrawBehindElementClass = getClassSafe("androidx.compose.ui.draw.DrawBehindElement")
-    val CheckboxKtClass = getClassSafe("androidx.compose.material.CheckboxKt\$CheckboxImpl\$1\$1", false)
-    val RadioButtonKtClass = getClassSafe("androidx.compose.material.RadioButtonKt\$RadioButton\$2\$1", false)
-    val CheckDrawingCacheClass = getClassSafe("androidx.compose.material.CheckDrawingCache")
+    object Material {
+        val DrawBehindElementClass = getClassSafe("androidx.compose.ui.draw.DrawBehindElement")
+        val CheckboxKtClass = getClassSafe("androidx.compose.material.CheckboxKt\$CheckboxImpl\$1\$1", false)
+        val RadioButtonKtClass = getClassSafe("androidx.compose.material.RadioButtonKt\$RadioButton\$2\$1", false)
+            ?: getClassSafe("androidx.compose.material.RadioButtonKt\$RadioButton\$1\$1", false)
+        val CheckDrawingCacheClass = getClassSafe("androidx.compose.material.CheckDrawingCache", false)
 
-    val BorderColorField = CheckboxKtClass?.getDeclaredFieldSafe("\$borderColor\$delegate")
-    val BoxColorField = CheckboxKtClass?.getDeclaredFieldSafe("\$boxColor\$delegate")
-    val CheckCacheField = CheckboxKtClass?.getDeclaredFieldSafe("\$checkCache")
-    val CheckColorField = CheckboxKtClass?.getDeclaredFieldSafe("\$checkColor\$delegate")
-    val CheckPathField = CheckDrawingCacheClass?.getDeclaredFieldSafe("checkPath")
-    val OnDrawField = DrawBehindElementClass?.getDeclaredFieldSafe("onDraw")
-    val RadioColorField = RadioButtonKtClass?.getDeclaredFieldSafe("\$radioColor")
+        val BorderColorField = CheckboxKtClass?.getDeclaredFieldSafe("\$borderColor\$delegate")
+        val BoxColorField = CheckboxKtClass?.getDeclaredFieldSafe("\$boxColor\$delegate")
+        val CheckCacheField = CheckboxKtClass?.getDeclaredFieldSafe("\$checkCache")
+        val CheckColorField = CheckboxKtClass?.getDeclaredFieldSafe("\$checkColor\$delegate")
+        val CheckPathField = CheckDrawingCacheClass?.getDeclaredFieldSafe("checkPath")
+        val OnDrawField = DrawBehindElementClass?.getDeclaredFieldSafe("onDraw")
+        val RadioColorField = RadioButtonKtClass?.getDeclaredFieldSafe("\$radioColor")
+    }
 
     val PaddingElementClass =
         getClassSafe("androidx.compose.foundation.layout.PaddingElement", isCritical = false)
@@ -92,9 +86,6 @@ internal object ComposeReflection {
             ?: getClassSafe("androidx.compose.ui.graphics.SimpleGraphicsLayerModifier", isCritical = false)
     val ClipShapeField = GraphicsLayerElementClass?.getDeclaredFieldSafe("shape", isCritical = false)
 
-    val ComposeColorClass = getClassSafe("androidx.compose.ui.graphics.Color", isCritical = false)
-    val ComposeColorValueField = ComposeColorClass?.getDeclaredFieldSafe("value", isCritical = false)
-
     val PainterElementClass =
         getClassSafe("androidx.compose.ui.draw.PainterElement", isCritical = false)
             ?: getClassSafe("androidx.compose.ui.draw.PainterModifierNodeElement", isCritical = false)
@@ -103,95 +94,99 @@ internal object ComposeReflection {
     val ContentScaleField = PainterElementClass?.getDeclaredFieldSafe("contentScale", isCritical = false)
     val AlignmentField = PainterElementClass?.getDeclaredFieldSafe("alignment", isCritical = false)
 
-    val VectorPainterClass = getClassSafe("androidx.compose.ui.graphics.vector.VectorPainter")
-    val VectorField = VectorPainterClass?.getDeclaredFieldSafe("vector")
+    val PainterAlphaField = PainterElementClass?.getDeclaredFieldSafe("alpha", isCritical = false)
+    val PainterColorFilterField = PainterElementClass?.getDeclaredFieldSafe("colorFilter", isCritical = false)
 
     val BitmapPainterClass = getClassSafe("androidx.compose.ui.graphics.painter.BitmapPainter")
     val ImageField = BitmapPainterClass?.getDeclaredFieldSafe("image")
 
-    val VectorComponent = getClassSafe("androidx.compose.ui.graphics.vector.VectorComponent")
-    val CacheDrawScopeField = VectorComponent?.getDeclaredFieldSafe("cacheDrawScope")
+    object Vector {
+        val VectorPainterClass = getClassSafe("androidx.compose.ui.graphics.vector.VectorPainter")
+        val VectorField = VectorPainterClass?.getDeclaredFieldSafe("vector")
 
-    val DrawCacheClass = getClassSafe("androidx.compose.ui.graphics.vector.DrawCache")
-    val CachedImageField = DrawCacheClass?.getDeclaredFieldSafe("mCachedImage")
+        val VectorComponent = getClassSafe("androidx.compose.ui.graphics.vector.VectorComponent")
+        val CacheDrawScopeField = VectorComponent?.getDeclaredFieldSafe("cacheDrawScope")
+
+        val DrawCacheClass = getClassSafe("androidx.compose.ui.graphics.vector.DrawCache")
+        val CachedImageField = DrawCacheClass?.getDeclaredFieldSafe("mCachedImage")
+    }
 
     val AndroidImageBitmapClass = getClassSafe("androidx.compose.ui.graphics.AndroidImageBitmap")
     val BitmapField = AndroidImageBitmapClass?.getDeclaredFieldSafe("bitmap")
 
-    // Region of Coil
+    object Coil {
+        val ContentPainterModifierClass = getClassSafe(
+            "coil.compose.ContentPainterModifier",
+            isCritical = false
+        )
+        val PainterFieldOfContentPainterModifier =
+            ContentPainterModifierClass?.getDeclaredFieldSafe(
+                "painter",
+                isCritical = false
+            )
 
-    val ContentPainterModifierClass = getClassSafe(
-        "coil.compose.ContentPainterModifier",
-        isCritical = false
-    )
-    val PainterFieldOfContentPainterModifier =
-        ContentPainterModifierClass?.getDeclaredFieldSafe(
+        val ContentPainterElementClass = getClassSafe(
+            "coil.compose.ContentPainterElement",
+            isCritical = false
+        )
+        val PainterFieldOfContentPainterElement =
+            ContentPainterElementClass?.getDeclaredFieldSafe(
+                "painter",
+                isCritical = false
+            )
+
+        val AsyncImagePainterClass = getClassSafe(
+            "coil.compose.AsyncImagePainter",
+            isCritical = false
+        )
+        val statePainter = CoilStatePainter(AsyncImagePainterClass)
+    }
+
+    object Coil3 {
+        val NodesFieldOfLayoutNode = LayoutNodeClass?.getDeclaredFieldSafe("nodes")
+        val NodeChainClass = getClassSafe("androidx.compose.ui.node.NodeChain")
+        val HeadFieldOfNodeChain = NodeChainClass?.getDeclaredFieldSafe("head")
+        val ModifierNodeClass = getClassSafe("androidx.compose.ui.Modifier\$Node")
+        val ChildFieldOfModifierNode = ModifierNodeClass?.getDeclaredFieldSafe("child")
+
+        val PainterNodeClass = getClassSafe(
+            "coil3.compose.internal.ContentPainterNode",
+            isCritical = false
+        )
+
+        val PainterFieldOfPainterNode = PainterNodeClass?.getDeclaredFieldSafe(
             "painter",
             isCritical = false
         )
 
-    val ContentPainterElementClass = getClassSafe(
-        "coil.compose.ContentPainterElement",
-        isCritical = false
-    )
-    val PainterFieldOfContentPainterElement =
-        ContentPainterElementClass?.getDeclaredFieldSafe(
-            "painter",
+        val AsyncImagePainter3Class = getClassSafe(
+            "coil3.compose.AsyncImagePainter",
             isCritical = false
         )
+        val statePainter = CoilStatePainter(AsyncImagePainter3Class)
+    }
 
-    val AsyncImagePainterClass = getClassSafe(
-        "coil.compose.AsyncImagePainter",
-        isCritical = false
-    )
-    val PainterFieldOfAsyncImagePainter = AsyncImagePainterClass?.getDeclaredFieldSafe("_painter")
-
-    // End region of Coil
-
-    // Region of Coil3
-
-    val PainterNodeClass = getClassSafe(
-        "coil3.compose.internal.ContentPainterNode",
-        isCritical = false
-    )
-
-    val PainterFieldOfPainterNode = PainterNodeClass?.getDeclaredFieldSafe(
-        "painter",
-        isCritical = false
-    )
-
-    val AsyncImagePainter3Class = getClassSafe(
-        "coil3.compose.AsyncImagePainter",
-        isCritical = false
-    )
-    val PainterMethodOfAsync3ImagePainter =
-        AsyncImagePainter3Class?.getDeclaredMethodSafe(
-            "getPainter",
+    object MultiParagraphText {
+        val ParagraphInfoListField = MultiParagraph::class.java.getDeclaredFieldSafe(
+            "paragraphInfoList",
             isCritical = false
         )
-
-    // End region of Coil3
-
-    // Region of MultiParagraph text
-    val ParagraphInfoListField = MultiParagraph::class.java.getDeclaredFieldSafe(
-        "paragraphInfoList",
-        isCritical = false
-    )
-    val ParagraphInfoClass = getClassSafe("androidx.compose.ui.text.ParagraphInfo")
-    val ParagraphField = ParagraphInfoClass?.getDeclaredFieldSafe(
-        "paragraph",
-        isCritical = false
-    )
-    val AndroidParagraphClass = getClassSafe("androidx.compose.ui.text.AndroidParagraph")
-    val LayoutField = AndroidParagraphClass?.getDeclaredFieldSafe(
-        "layout",
-        isCritical = false
-    )
-    val TextLayoutClass = getClassSafe("androidx.compose.ui.text.android.TextLayout")
-    val StaticLayoutField = TextLayoutClass?.getDeclaredFieldSafe(
-        "layout",
-        isCritical = false
-    )
+        val ParagraphInfoClass = getClassSafe("androidx.compose.ui.text.ParagraphInfo")
+        val ParagraphField = ParagraphInfoClass?.getDeclaredFieldSafe(
+            "paragraph",
+            isCritical = false
+        )
+        val AndroidParagraphClass = getClassSafe("androidx.compose.ui.text.AndroidParagraph")
+        val LayoutField = AndroidParagraphClass?.getDeclaredFieldSafe(
+            "layout",
+            isCritical = false
+        )
+        val TextLayoutClass = getClassSafe("androidx.compose.ui.text.android.TextLayout")
+        val StaticLayoutField = TextLayoutClass?.getDeclaredFieldSafe(
+            "layout",
+            isCritical = false
+        )
+    }
 }
 
 internal fun Field.accessible(): Field {

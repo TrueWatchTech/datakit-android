@@ -7,6 +7,7 @@
 package com.ft.sdk.sessionreplay.compose.internal.data
 
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import com.ft.sdk.sessionreplay.ImagePrivacy
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy
 import com.ft.sdk.sessionreplay.utils.ImageWireframeHelper
@@ -14,6 +15,7 @@ import com.ft.sdk.sessionreplay.utils.ImageWireframeHelper
 internal data class UiContext(
     val parentContentColor: String?,
     val density: Float,
+    val screenOffsetPx: IntOffset,
     val textAndInputPrivacy: TextAndInputPrivacy,
     val imagePrivacy: ImagePrivacy,
     val isInUserInputLayout: Boolean = false,

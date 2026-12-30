@@ -28,16 +28,16 @@ public abstract class FTTransform implements AsmClassVisitorFactory<FTParameters
     public ClassVisitor createClassVisitor(ClassContext classContext, ClassVisitor classVisitor) {
         List<String> ignorePackages = getParameters().get().getIgnorePackages().get();
 
-        String asmVersion = getParameters().get().getAsmVersion().get();
-        int asm = Opcodes.ASM9;
-        if ("asm8".equalsIgnoreCase(asmVersion)) {
-            asm = Opcodes.ASM8;
-        } else if ("asm7".equalsIgnoreCase(asmVersion)) {
-            asm = Opcodes.ASM7;
-        }
+        int asm = asmApi(getParameters().get().getAsmVersion().get());
         Boolean verboseLog = getParameters().get().getVerboseLog().get();
         List<String> knownWebviews = getParameters().get().getKnownWebViewClasses().get();
         return new FTClassAdapter(classVisitor, asm, ignorePackages, verboseLog, knownWebviews,
                 getParameters().get().getInstrumentHttpURLConnection().get());
+    }
+
+    static int asmApi(String version) {
+        if ("asm8".equalsIgnoreCase(version)) return Opcodes.ASM8;
+        if ("asm7".equalsIgnoreCase(version)) return Opcodes.ASM7;
+        return Opcodes.ASM9;
     }
 }

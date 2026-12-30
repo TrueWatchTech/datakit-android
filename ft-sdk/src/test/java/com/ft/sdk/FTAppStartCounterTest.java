@@ -387,7 +387,8 @@ public class FTAppStartCounterTest {
         setCurrentProcessImportance(
                 ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
         long duration = TimeUnit.MINUTES.toNanos(95);
-        long processStart = System.nanoTime() - duration;
+        // Keep the synthetic first Activity timestamp positive even on a freshly booted host.
+        long processStart = TimeUnit.SECONDS.toNanos(1);
         long activityOffset = TimeUnit.MILLISECONDS.toNanos(1400);
         FTApplication.APP_START_TIME = processStart;
         FTAppStartCounter counter = newCounter();

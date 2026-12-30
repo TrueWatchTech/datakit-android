@@ -18,7 +18,7 @@
         android:layout_height="wrap_content"
         android:layout_margin="16dp"
         android:padding="12dp"
-        android:text="显示详细通知" />
+        android:text="Show notification details" />
 
     <FrameLayout
         android:id="@+id/notifications_detail_container"

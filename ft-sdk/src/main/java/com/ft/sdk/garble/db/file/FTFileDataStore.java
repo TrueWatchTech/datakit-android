@@ -3,6 +3,7 @@ package com.ft.sdk.garble.db.file;
 import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 
 import com.ft.sdk.CacheDiscard;
 import com.ft.sdk.garble.bean.ActionBean;
@@ -169,6 +170,13 @@ public class FTFileDataStore implements FTDataStore, HistoricalRumDataStore {
     }
 
     @Override
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void updateActiveViewUploadTime(String viewId, long dateTime) {
+        rumStore.updateActiveViewUploadTime(viewId, dateTime);
+        updateFileSizeCache();
+    }
+
+    @Override
     public void updateViewUpdateTime(String viewId, long dateTime) {
         rumStore.updateViewUpdateTime(viewId, dateTime);
         updateFileSizeCache();
@@ -324,6 +332,14 @@ public class FTFileDataStore implements FTDataStore, HistoricalRumDataStore {
     public void deleteOldestData(DataType[] list, int limit) {
         syncStore.deleteOldestData(list, limit);
         updateFileSizeCache();
+    }
+
+    @Override
+    public int deleteOldestDataAndCount(DataType[] list, int limit) {
+        int deleted = syncStore.deleteOldestDataAndCount(list, limit);
+        // Refreshing can trigger another cleanup. Do not cascade on a failed deletion.
+        if (deleted > 0) updateFileSizeCache();
+        return deleted;
     }
 
     @Override

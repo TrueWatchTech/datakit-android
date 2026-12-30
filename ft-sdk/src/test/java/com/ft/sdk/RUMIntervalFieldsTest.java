@@ -550,6 +550,11 @@ public class RUMIntervalFieldsTest {
         }
     }
 
+    private void drawReturnFrame(Activity page) {
+        page.findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
     @Test @LooperMode(LooperMode.Mode.PAUSED)
     public void backgroundDuringPendingReturnIsScopedToThatLaunch() throws Exception {
         FTRUMConfig config = new FTRUMConfig().setRumAppId("launch-test").setEnableTraceUserAction(true);
@@ -569,15 +574,31 @@ public class RUMIntervalFieldsTest {
             life.onEnterBackground();
             replace(LifeCircleTraceCallback.class, life, "alreadySleep", true);
             life.onPreStart(page);
+            long afterStart = System.nanoTime();
             life.onEnterBackground();
             life.onPreStart(page);
             life.onPostResume(page);
+            long beforeDraw = System.nanoTime();
+            drawReturnFrame(page);
+            assertLaunchClassification("launch_hot", "foreground_and_background");
+            assertTrue((long) fields.get("action").get("duration") >= beforeDraw - afterStart);
+
+            life.onEnterBackground();
+            replace(LifeCircleTraceCallback.class, life, "alreadySleep", true);
+            life.onPreStart(page);
+            life.onPostResume(page);
+            life.cancelFirstFrame(page);
+            life.onEnterBackground();
+            life.onPreStart(page);
+            life.onPostResume(page);
+            drawReturnFrame(page);
             assertLaunchClassification("launch_hot", "foreground_and_background");
 
             life.onEnterBackground();
             replace(LifeCircleTraceCallback.class, life, "alreadySleep", true);
             life.onPreStart(page);
             life.onPostResume(page);
+            drawReturnFrame(page);
             assertLaunchClassification("launch_hot", "foreground");
 
             life.onPostDestroy(page);
@@ -589,8 +610,7 @@ public class RUMIntervalFieldsTest {
             life.onEnterBackground();
             life.onPreStart(page);
             life.onPostResume(page);
-            page.findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            drawReturnFrame(page);
             assertLaunchClassification("launch_warm", "foreground_and_background");
         } finally {
             life.release();

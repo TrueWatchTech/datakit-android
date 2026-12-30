@@ -1,3 +1,21 @@
+# plugin 1.3.10
+1. With `ft-session-replay-compose` 0.1.11, enable `FTExt.instrumentComposeImages` to capture decorative Foundation `Image`, Material 2/3 `Icon` and Coil 2/3 `AsyncImage` calls with a null content description. Image privacy settings still apply.
+2. Enable `FTExt.instrumentComposeSemantics` to capture backgrounds and decorations on non-image composables, including inline layouts such as `Box`, `Row` and `Column` compiled with Compose UI 1.5 or 1.6.
+3. Both options default to `false` and apply only to the application module. The plugin respects `ignorePackages` and `@IgnoreAOP` and skips each unavailable Replay hook independently. The minimum supported `ft-sdk` version remains 1.7.6.
+
+---
+
+# plugin 1.3.10-beta01
+1. Added `FTExt.instrumentComposeSemantics` for Session Replay. Enable it in the application module with `ft-session-replay-compose` 0.1.11-beta03 or later to capture decorations on non-image composables. This includes inline layouts such as `Box`, `Row` and `Column` compiled with Compose UI 1.5 and 1.6. Package exclusions and `@IgnoreAOP` apply.
+2. The plugin checks for each Replay hook independently and skips unavailable hooks. Image instrumentation still uses `instrumentComposeImages`. Both options share one pass over the module's bytecode.
+3. Both Compose options are off by default. The minimum supported `ft-sdk` version remains 1.7.6.
+
+---
+# plugin 1.3.10-alpha01
+1. Added `FTExt.instrumentComposeImages` (default `false`) for Session Replay. With a compatible `ft-session-replay-compose`, this lets Replay recognize Foundation `Image`, Material 2 and 3 `Icon`, and Coil 2 and 3 `AsyncImage` calls with a null content description in the application module. Existing image privacy settings, package exclusions and `@IgnoreAOP` apply.
+2. The plugin skips image instrumentation when the Compose Replay library is absent or lacks the required hook. The minimum supported `ft-sdk` version remains `1.7.6`.
+
+---
 # plugin 1.3.9
 1. Added automatic return-value wrapping for `URL.openConnection()` and `URL.openConnection(Proxy)`, preserving each original call and argument evaluation and passing the original Proxy (including `NO_PROXY`) to the Agent hook. Requires `ft-sdk >= 1.7.6`; older Agents are rejected at build time.
 2. Added `FTExt.instrumentHttpURLConnection` (default true) as a Gradle instrumentation cache input. Existing package/class/method exclusions apply, and repeated transforms do not add duplicate hooks.

@@ -11,11 +11,11 @@ import androidx.annotation.WorkerThread;
 
 import com.ft.sdk.sessionreplay.internal.recorder.resources.BitmapCachesManager;
 import com.ft.sdk.sessionreplay.internal.recorder.resources.ResourceResolver;
-import com.ft.sdk.sessionreplay.internal.utils.ExecutorUtils;
 import com.ft.sdk.sessionreplay.internal.wrappers.BitmapWrapper;
 import com.ft.sdk.sessionreplay.internal.wrappers.CanvasWrapper;
 
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 public class DrawableUtils {
 
@@ -53,34 +53,40 @@ public class DrawableUtils {
             Bitmap.Config config,
             ResourceResolver.BitmapCreationCallback bitmapCreationCallback
     ) {
-        createScaledBitmap(
-                drawableWidth,
-                drawableHeight,
-                requestedSizeInBytes,
-                displayMetrics,
-                config,
-                new ResizeBitmapCallback() {
-                    @Override
-                    @WorkerThread
-                    public void onSuccess(Bitmap bitmap) {
-                        ExecutorUtils.executeSafe(executorService, "drawOnCanvas", internalLogger,
-                                new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        drawOnCanvas(bitmap, drawable, bitmapCreationCallback);
-                                    }
-                                }
-                        );
+        try {
+            executorService.execute(() -> {
+                Bitmap bitmap = null;
+                boolean drawn = false;
+                try {
+                    int[] size = getScaledWidthAndHeight(drawableWidth, drawableHeight, requestedSizeInBytes);
+                    bitmap = getBitmapBySize(displayMetrics, size[0], size[1], config);
+                    if (bitmap != null) {
+                        bitmap.setHasAlpha(true);
+                        Canvas canvas = canvasWrapper.createCanvas(bitmap);
+                        if (canvas != null) {
+                            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+                            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+                            drawable.draw(canvas);
+                            drawn = true;
+                        }
                     }
-
-                    @Override
-                    @WorkerThread
-                    public void onFailure() {
-                        internalLogger.e(TAG, FAILED_TO_CREATE_SCALED_BITMAP_ERROR);
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    internalLogger.w(TAG, "Cannot draw replay image", error, true);
+                }
+                if (drawn) {
+                    bitmapCreationCallback.onReady(bitmap);
+                } else {
+                    try {
+                        if (bitmap != null) bitmapCachesManager.putInBitmapPool(bitmap);
+                    } finally {
                         bitmapCreationCallback.onFailure();
                     }
                 }
-        );
+            });
+        } catch (RejectedExecutionException rejected) {
+            internalLogger.w(TAG, "Cannot schedule drawable rendering", rejected, true);
+            bitmapCreationCallback.onFailure();
+        }
     }
 
     @WorkerThread
@@ -97,58 +103,14 @@ public class DrawableUtils {
         void onFailure();
     }
 
-    @WorkerThread
-    private void drawOnCanvas(Bitmap bitmap, Drawable drawable, ResourceResolver.BitmapCreationCallback bitmapCreationCallback) {
-        Canvas canvas = canvasWrapper.createCanvas(bitmap);
-
-        if (canvas == null) {
-            bitmapCreationCallback.onFailure();
-        } else {
-            // Erase the canvas
-            // Needed because overdrawing an already used bitmap causes unusual visual artifacts
-            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-
-            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
-            try {
-                drawable.draw(canvas);
-            } catch (RuntimeException e) {
-                logDrawableDrawException(e);
-                bitmapCreationCallback.onFailure();
-                return;
-            }
-            bitmapCreationCallback.onReady(bitmap);
-        }
-    }
-
-    private void logDrawableDrawException(RuntimeException runtimeException) {
-        internalLogger.w(TAG, "drawOnCanvas fail with" + runtimeException.getMessage());
-    }
-
-    @WorkerThread
-    private void createScaledBitmap(
-            int drawableWidth,
-            int drawableHeight,
-            int requestedSizeInBytes,
-            DisplayMetrics displayMetrics,
-            Bitmap.Config config,
-            ResizeBitmapCallback resizeBitmapCallback
-    ) {
-        int[] widthHeight = getScaledWidthAndHeight(drawableWidth, drawableHeight, requestedSizeInBytes);
-        Bitmap result = getBitmapBySize(displayMetrics, widthHeight[0], widthHeight[1], config);
-
-        if (result == null) {
-            resizeBitmapCallback.onFailure();
-        } else {
-            resizeBitmapCallback.onSuccess(result);
-        }
-    }
-
     private int[] getScaledWidthAndHeight(int drawableWidth, int drawableHeight, int requestedSizeInBytes) {
         int width = drawableWidth;
         int height = drawableHeight;
-        int sizeAfterCreation = width * height * ARGB_8888_PIXEL_SIZE_BYTES;
-
-        if (sizeAfterCreation > requestedSizeInBytes) {
+        if (width <= 0 || height <= 0 || requestedSizeInBytes < ARGB_8888_PIXEL_SIZE_BYTES) {
+            return new int[]{0, 0};
+        }
+        long pixels = (long) width * height;
+        if (pixels > requestedSizeInBytes / ARGB_8888_PIXEL_SIZE_BYTES) {
             double bitmapRatio = (double) width / height;
             double totalMaxPixels = (double) requestedSizeInBytes / ARGB_8888_PIXEL_SIZE_BYTES;
             int maxSize = (int) Math.sqrt(totalMaxPixels);
@@ -162,7 +124,7 @@ public class DrawableUtils {
             }
         }
 
-        return new int[]{width, height};
+        return new int[]{Math.max(1, width), Math.max(1, height)};
     }
 
     private Bitmap getBitmapBySize(DisplayMetrics displayMetrics, int width, int height, Bitmap.Config config) {
@@ -174,5 +136,4 @@ public class DrawableUtils {
 
     public static final int MAX_BITMAP_SIZE_BYTES_WITH_RESOURCE_ENDPOINT = 10 * 1024 * 1024; // 10MB
     private static final int ARGB_8888_PIXEL_SIZE_BYTES = 4;
-    private static final String FAILED_TO_CREATE_SCALED_BITMAP_ERROR = "Failed to create a scaled bitmap from the drawable";
 }

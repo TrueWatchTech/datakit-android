@@ -11,6 +11,12 @@ import java.util.Map;
 public class SessionReplayRecordCallback implements RecordCallback {
 
     private final FeatureSdkCore featureSdkCore;
+    private volatile long recordingSinceNs = Long.MIN_VALUE;
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void setNativeRecording(boolean enabled) {
+        recordingSinceNs = enabled ? System.nanoTime() : Long.MAX_VALUE;
+    }
 
     public SessionReplayRecordCallback(FeatureSdkCore featureSdkCore) {
         this.featureSdkCore = featureSdkCore;
@@ -27,9 +33,12 @@ public class SessionReplayRecordCallback implements RecordCallback {
                     Map<String, Object> viewMetadata = stringObjectMap.containsKey(viewId) ?
                             (Map<String, Object>) stringObjectMap.get(viewId) : new HashMap<>();
                     if (viewMetadata != null) {
-                        viewMetadata.put(HAS_REPLAY_KEY, true);
-                        viewMetadata.put(SAMPLED_ON_ERROR,
-                                featureSdkCore.getConsentProvider() == TrackingConsent.SAMPLED_ON_ERROR_SESSION);
+                        // Late appends still count, but cannot reactivate a paused or resumed View.
+                        if (record.capturedAtNs >= recordingSinceNs) {
+                            viewMetadata.put(HAS_REPLAY_KEY, true);
+                            viewMetadata.put(SAMPLED_ON_ERROR,
+                                    featureSdkCore.getConsentProvider() == TrackingConsent.SAMPLED_ON_ERROR_SESSION);
+                        }
                         updateRecordsCount(viewMetadata, recordsSize);
                         stringObjectMap.put(viewId, viewMetadata);
                     }

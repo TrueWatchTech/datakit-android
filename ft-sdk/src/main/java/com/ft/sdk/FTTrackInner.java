@@ -367,7 +367,7 @@ public class FTTrackInner {
                                        final HashMap<String, Object> fields, RunnerCompleteCallBack callBack,
                                        final String visitorId) {
         final RUMCustomKeys customKeys = new RUMCustomKeys(tags, fields);
-        DataProcessThreadPool.get().execute(new Runnable() {
+        Runnable write = new Runnable() {
             @Override
             public void run() {
                 boolean outcomeReported = false;
@@ -448,7 +448,15 @@ public class FTTrackInner {
                     LogUtils.e(TAG, LogUtils.getStackTraceString(e));
                 }
             }
-        });
+        };
+        boolean nativeView = Constants.FT_MEASUREMENT_RUM_VIEW.equals(measurement)
+                && (dataType == DataType.RUM_APP || dataType == DataType.RUM_APP_ERROR_SAMPLED);
+        String viewId = nativeView ? HashMapUtils.getString(tags, Constants.KEY_RUM_VIEW_ID) : null;
+        if (viewId == null) {
+            DataProcessThreadPool.get().execute(write);
+        } else {
+            DataProcessThreadPool.get().executeViewWrite(viewId, write);
+        }
     }
 
 

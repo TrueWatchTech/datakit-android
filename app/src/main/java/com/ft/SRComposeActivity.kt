@@ -46,10 +46,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.ft.replay.ReplayGalleryActivity
 import com.ft.sdk.sessionreplay.ImagePrivacy
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy
 import com.ft.sdk.sessionreplay.TouchPrivacy
@@ -66,7 +68,9 @@ class SRComposeActivity : AppCompatActivity() {
         setContent {
             MaterialTheme {
                 Surface(color = Color(0xFFF5F1E8)) {
-                    SessionReplayComposeScreen()
+                    SessionReplayComposeScreen {
+                        startActivity(ReplayGalleryActivity.composeIntent(this@SRComposeActivity))
+                    }
                 }
             }
         }
@@ -74,7 +78,7 @@ class SRComposeActivity : AppCompatActivity() {
 }
 
 @Composable
-private fun SessionReplayComposeScreen() {
+private fun SessionReplayComposeScreen(onOpenGallery: () -> Unit) {
     var maskedInput by remember { mutableStateOf("13800138000") }
     var visibleInput by remember { mutableStateOf("compose-demo@example.com") }
     var sliderValue by remember { mutableStateOf(0.35f) }
@@ -97,6 +101,10 @@ private fun SessionReplayComposeScreen() {
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
+        Button(onClick = onOpenGallery, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.session_replay_compose_gallery))
+        }
+        Spacer(modifier = Modifier.height(16.dp))
         HeaderCard()
         Spacer(modifier = Modifier.height(16.dp))
 

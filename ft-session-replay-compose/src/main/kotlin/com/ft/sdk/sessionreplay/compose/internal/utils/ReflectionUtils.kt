@@ -11,46 +11,48 @@ package com.ft.sdk.sessionreplay.compose.internal.utils
 import android.graphics.Bitmap
 import android.text.StaticLayout
 import android.view.View
-import androidx.compose.animation.core.AnimationState
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.VectorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ModifierInfo
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.text.MultiParagraph
+import com.ft.sdk.sessionreplay.compose.internal.reflection.Material3Draw
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.AlignmentField
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.AsyncImagePainterClass
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.BitmapField
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.ChildFieldOfModifierNode
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil.AsyncImagePainterClass
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil.ContentPainterElementClass
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil.ContentPainterModifierClass
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil.PainterFieldOfContentPainterElement
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil.PainterFieldOfContentPainterModifier
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil3.ChildFieldOfModifierNode
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil3.HeadFieldOfNodeChain
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil3.NodesFieldOfLayoutNode
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil3.PainterFieldOfPainterNode
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil3.AsyncImagePainter3Class
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.Coil3.PainterNodeClass
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.CompositionField
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.ContentPainterElementClass
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.ContentPainterModifierClass
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.ContentScaleField
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.GetInnerLayerCoordinatorMethod
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.GetInteropViewMethod
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.HeadFieldOfNodeChain
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.ImageField
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.LayoutField
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.LayoutNodeField
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.NodesFieldOfLayoutNode
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.MultiParagraphText.LayoutField
+import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.MultiParagraphText.StaticLayoutField
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterElementClass
 import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterField
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterFieldOfAsyncImagePainter
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterFieldOfContentPainterElement
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterFieldOfContentPainterModifier
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterFieldOfPainterNode
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterMethodOfAsync3ImagePainter
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.PainterNodeClass
-import com.ft.sdk.sessionreplay.compose.internal.reflection.ComposeReflection.StaticLayoutField
 import com.ft.sdk.sessionreplay.compose.internal.reflection.getSafe
 
 @Suppress("TooManyFunctions")
@@ -69,10 +71,6 @@ internal class ReflectionUtils {
             ComposeReflection.PaddingValuesModifierClass?.isInstance(modifier) == true
     }
 
-    fun isTextStringSimpleElement(modifier: Modifier): Boolean {
-        return ComposeReflection.TextStringSimpleElement?.isInstance(modifier) == true
-    }
-
     fun isWrappedCompositionClass(composition: Composition): Boolean {
         return ComposeReflection.WrappedCompositionClass?.isInstance(composition) == true
     }
@@ -81,12 +79,8 @@ internal class ReflectionUtils {
         return ComposeReflection.AndroidComposeViewClass?.isInstance(any) == true
     }
 
-    fun isAsyncImagePainter(painter: Painter): Boolean {
-        return ComposeReflection.AsyncImagePainterClass?.isInstance(painter) == true
-    }
-
     fun isDrawBehindElementClass(modifier: Modifier): Boolean {
-        return ComposeReflection.DrawBehindElementClass?.isInstance(modifier) == true
+        return ComposeReflection.Material.DrawBehindElementClass?.isInstance(modifier) == true
     }
 
     fun getOwner(composition: Composition): Any? {
@@ -99,19 +93,6 @@ internal class ReflectionUtils {
 
     fun isGraphicsLayerElement(modifier: Modifier): Boolean {
         return ComposeReflection.GraphicsLayerElementClass?.isInstance(modifier) == true
-    }
-
-    fun getColorProducerColor(modifier: Modifier): Color? {
-        val colorProducer = ComposeReflection.ColorProducerField?.getSafe(modifier)
-        return if (colorProducer is Function0<*>) {
-            colorProducer.invoke() as? Color
-        } else {
-            null
-        }
-    }
-
-    fun getTextStringSimpleElementOverflow(modifier: Modifier): Any? {
-        return ComposeReflection.TextStringSimpleElementOverflowField?.getSafe(modifier)
     }
 
     fun getPlaceable(semanticsNode: SemanticsNode): Placeable? {
@@ -142,7 +123,9 @@ internal class ReflectionUtils {
         val colorValue = ComposeReflection.ColorField?.getSafe(modifier)
         return when (colorValue) {
             is Long -> colorValue
-            else -> ComposeReflection.ComposeColorValueField?.getSafe(colorValue) as? Long
+            // Older Compose backgrounds use a nullable (boxed) Color.
+            is Color -> colorValue.value.toLong()
+            else -> null
         }
     }
 
@@ -164,9 +147,9 @@ internal class ReflectionUtils {
     }
 
     fun getBitmapInVectorPainter(vectorPainter: VectorPainter): Bitmap? {
-        val vector = ComposeReflection.VectorField?.getSafe(vectorPainter)
-        val cacheDrawScope = ComposeReflection.CacheDrawScopeField?.getSafe(vector)
-        val mCachedImage = ComposeReflection.CachedImageField?.getSafe(cacheDrawScope)
+        val vector = ComposeReflection.Vector.VectorField?.getSafe(vectorPainter)
+        val cacheDrawScope = ComposeReflection.Vector.CacheDrawScopeField?.getSafe(vector)
+        val mCachedImage = ComposeReflection.Vector.CachedImageField?.getSafe(cacheDrawScope)
         return mCachedImage?.let {
             BitmapField?.getSafe(it) as? Bitmap
         }
@@ -196,38 +179,31 @@ internal class ReflectionUtils {
             }
             currentNode = ChildFieldOfModifierNode?.getSafe(currentNode) as? Modifier.Node
         }
-        val asyncImagePainter = PainterFieldOfPainterNode?.getSafe(painterNode)
-        val painter = asyncImagePainter?.let { PainterMethodOfAsync3ImagePainter?.invoke(it) }
-        return painter as? Painter
+        return ComposeReflection.Coil3.statePainter.resolve(PainterFieldOfPainterNode?.getSafe(painterNode))
     }
 
-    fun getLocalImagePainter(semanticsNode: SemanticsNode): Painter? {
-        val modifier = semanticsNode.layoutInfo.getModifierInfo().firstOrNull {
-            PainterElementClass?.isInstance(it.modifier) == true
-        }?.modifier
-        return modifier?.let { PainterField?.getSafe(it) as? Painter }
-    }
+    fun getPainterInfo(modifiers: List<ModifierInfo>): ModifierInfo? =
+        modifiers.firstOrNull { PainterElementClass?.isInstance(it.modifier) == true }
 
-    fun getContentScale(semanticsNode: SemanticsNode): ContentScale? {
-        val modifier = semanticsNode.layoutInfo.getModifierInfo().firstOrNull {
-            PainterElementClass?.isInstance(it.modifier) == true
-        }?.modifier
-        return modifier?.let { ContentScaleField?.getSafe(it) as? ContentScale }
-    }
+    fun getPainterAlpha(modifier: Modifier?): Float =
+        ComposeReflection.PainterAlphaField?.getSafe(modifier) as? Float ?: 1f
 
-    fun getAlignment(semanticsNode: SemanticsNode): Alignment? {
-        val modifier = semanticsNode.layoutInfo.getModifierInfo().firstOrNull {
-            PainterElementClass?.isInstance(it.modifier) == true
-        }?.modifier
-        return modifier?.let { AlignmentField?.getSafe(it) as? Alignment }
-    }
+    fun getPainterColorFilter(modifier: Modifier?): ColorFilter? =
+        ComposeReflection.PainterColorFilterField?.getSafe(modifier) as? ColorFilter
 
-    fun getAsyncImagePainter(semanticsNode: SemanticsNode): Painter? {
-        // Check if Coil AsyncImagePainter is present first to optimize the performance
-        // by skipping the modifier iteration
+    fun getLocalImagePainter(modifier: Modifier?): Painter? =
+        PainterField?.getSafe(modifier) as? Painter
+
+    fun getContentScale(modifier: Modifier?): ContentScale? =
+        ContentScaleField?.getSafe(modifier) as? ContentScale
+
+    fun getAlignment(modifier: Modifier?): Alignment? =
+        AlignmentField?.getSafe(modifier) as? Alignment
+
+    fun getAsyncImagePainter(modifiers: List<ModifierInfo>): Painter? {
         if (AsyncImagePainterClass == null) return null
 
-        val asyncPainter = semanticsNode.layoutInfo.getModifierInfo().firstNotNullOfOrNull {
+        val asyncPainter = modifiers.firstNotNullOfOrNull {
             if (ContentPainterModifierClass?.isInstance(it.modifier) == true) {
                 PainterFieldOfContentPainterModifier?.getSafe(it.modifier)
             } else if (ContentPainterElementClass?.isInstance(it.modifier) == true) {
@@ -236,17 +212,20 @@ internal class ReflectionUtils {
                 null
             }
         }
-        return PainterFieldOfAsyncImagePainter?.getSafe(asyncPainter) as? Painter
+        return ComposeReflection.Coil.statePainter.resolve(asyncPainter)
     }
 
-    fun getNestedPainter(painter: Painter): Painter? {
-        return PainterFieldOfAsyncImagePainter?.getSafe(painter) as? Painter
+    fun unwrapAsyncPainter(painter: Painter): Painter? = when {
+        painter is BitmapPainter || painter is VectorPainter -> painter
+        AsyncImagePainterClass?.isInstance(painter) == true -> ComposeReflection.Coil.statePainter.resolve(painter)
+        AsyncImagePainter3Class?.isInstance(painter) == true -> ComposeReflection.Coil3.statePainter.resolve(painter)
+        else -> painter
     }
 
     fun getMultiParagraphCapturedText(multiParagraph: MultiParagraph): String? {
-        val infoList = ComposeReflection.ParagraphInfoListField?.getSafe(multiParagraph) as? List<*>
+        val infoList = ComposeReflection.MultiParagraphText.ParagraphInfoListField?.getSafe(multiParagraph) as? List<*>
         val paragraphInfo = infoList?.firstOrNull()
-        val paragraph = ComposeReflection.ParagraphField?.getSafe(paragraphInfo)
+        val paragraph = ComposeReflection.MultiParagraphText.ParagraphField?.getSafe(paragraphInfo)
         val layout = LayoutField?.getSafe(paragraph)
         val staticLayout = StaticLayoutField?.getSafe(layout) as? StaticLayout
         return staticLayout?.text?.toString()
@@ -257,30 +236,42 @@ internal class ReflectionUtils {
     }
 
     fun getOnDraw(modifier: Modifier): Any? {
-        return ComposeReflection.OnDrawField?.getSafe(modifier)
+        return ComposeReflection.Material.OnDrawField?.getSafe(modifier)
     }
 
-    fun getBoxColor(onDrawInstance: Any): AnimationState<*, *>? {
-        return ComposeReflection.BoxColorField?.getSafe(onDrawInstance) as? AnimationState<*, *>
+    fun getBoxColor(onDrawInstance: Any): State<*>? {
+        if (Material3Draw.kind(onDrawInstance) == Material3Draw.Kind.CHECKBOX) {
+            return Material3Draw.read(onDrawInstance, 0) as? State<*>
+        }
+        return ComposeReflection.Material.BoxColorField?.getSafe(onDrawInstance) as? State<*>
     }
 
-    fun getRadioColor(onDrawInstance: Any): AnimationState<*, *>? {
-        return ComposeReflection.RadioColorField?.getSafe(onDrawInstance) as? AnimationState<*, *>
+    fun getRadioColor(onDrawInstance: Any): State<*>? {
+        if (Material3Draw.kind(onDrawInstance) == Material3Draw.Kind.RADIO) {
+            return Material3Draw.read(onDrawInstance, 0) as? State<*>
+        }
+        return ComposeReflection.Material.RadioColorField?.getSafe(onDrawInstance) as? State<*>
     }
 
-    fun getCheckColor(onDrawInstance: Any): AnimationState<*, *>? {
-        return ComposeReflection.CheckColorField?.getSafe(onDrawInstance) as? AnimationState<*, *>
+    fun getCheckColor(onDrawInstance: Any): State<*>? {
+        if (Material3Draw.kind(onDrawInstance) == Material3Draw.Kind.CHECKBOX) {
+            return Material3Draw.read(onDrawInstance, 3) as? State<*>
+        }
+        return ComposeReflection.Material.CheckColorField?.getSafe(onDrawInstance) as? State<*>
     }
 
-    fun getBorderColor(onDrawInstance: Any): AnimationState<*, *>? {
-        return ComposeReflection.BorderColorField?.getSafe(onDrawInstance) as? AnimationState<*, *>
+    fun getBorderColor(onDrawInstance: Any): State<*>? {
+        if (Material3Draw.kind(onDrawInstance) == Material3Draw.Kind.CHECKBOX) {
+            return Material3Draw.read(onDrawInstance, 1) as? State<*>
+        }
+        return ComposeReflection.Material.BorderColorField?.getSafe(onDrawInstance) as? State<*>
     }
 
     fun getCheckCache(onDrawInstance: Any): Any? {
-        return ComposeReflection.CheckCacheField?.getSafe(onDrawInstance)
+        return ComposeReflection.Material.CheckCacheField?.getSafe(onDrawInstance)
     }
 
     fun getCheckPath(checkCache: Any): Path? {
-        return ComposeReflection.CheckPathField?.getSafe(checkCache) as? Path
+        return ComposeReflection.Material.CheckPathField?.getSafe(checkCache) as? Path
     }
 }

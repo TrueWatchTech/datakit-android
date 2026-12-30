@@ -11,6 +11,7 @@ import static com.ft.sdk.garble.db.FTSQL.*;
 /** SQL shapes used across the SDK's private ContentProvider boundary. */
 final class ProviderSql {
     static final String BY_ID = RUM_COLUMN_ID + "=?";
+    static final String BY_VIEW_ID_AND_STATE = BY_ID + " AND " + RUM_COLUMN_IS_CLOSE + "=?";
     static final String CLOSEABLE_ACTION = BY_ID + " AND " + RUM_COLUMN_PENDING_RESOURCE + "<=0";
     static final String CLOSED_VIEW = RUM_COLUMN_IS_CLOSE + "=1 AND " + RUM_COLUMN_PENDING_RESOURCE + "<=0";
     static final String PENDING_VIEWS = "(" + RUM_COLUMN_IS_CLOSE + "=1 AND (" + RUM_DATA_UPLOAD_TIME
@@ -83,6 +84,7 @@ final class ProviderSql {
         if (clause == null) throw new IllegalArgumentException("Filter arguments without a filter");
         switch (clause) {
             case BY_ID: return checked(BY_ID, 1, count);
+            case BY_VIEW_ID_AND_STATE: return checked(BY_VIEW_ID_AND_STATE, 2, count);
             case CLOSEABLE_ACTION: return checked(CLOSEABLE_ACTION, 1, count);
             case BY_TYPE: return checked(BY_TYPE, 1, count);
             case RECORD_COLUMN_ID + "=?": return checked(RECORD_COLUMN_ID + "=?", 1, count);
@@ -132,8 +134,9 @@ final class ProviderSql {
         VIEW_LONG_TASKS(FT_TABLE_VIEW, RUM_COLUMN_LONG_TASK_COUNT, 1),
         VIEW_PENDING_ADD(FT_TABLE_VIEW, RUM_COLUMN_PENDING_RESOURCE, 1),
         VIEW_PENDING_REMOVE(FT_TABLE_VIEW, RUM_COLUMN_PENDING_RESOURCE, -1),
-        VIEW_UPLOAD_TIME(RUM_DATA_UPLOAD_TIME),
-        VIEW_UPDATE_TIME(RUM_DATA_UPDATE_TIME);
+        VIEW_UPLOAD_TIME(RUM_DATA_UPLOAD_TIME, false),
+        ACTIVE_VIEW_UPLOAD_TIME(RUM_DATA_UPLOAD_TIME, true),
+        VIEW_UPDATE_TIME(RUM_DATA_UPDATE_TIME, false);
 
         final String sql;
         final boolean usesTimestamp;
@@ -144,9 +147,10 @@ final class ProviderSql {
             usesTimestamp = false;
         }
 
-        AggregateUpdate(String timeColumn) {
+        AggregateUpdate(String timeColumn, boolean activeOnly) {
             sql = "UPDATE " + FT_TABLE_VIEW + " SET " + timeColumn + "=?," + RUM_VIEW_UPDATE_TIME
-                    + "=" + RUM_VIEW_UPDATE_TIME + "+1 WHERE " + BY_ID;
+                    + "=" + RUM_VIEW_UPDATE_TIME + "+1 WHERE " + BY_ID
+                    + (activeOnly ? " AND " + RUM_COLUMN_IS_CLOSE + "=0" : "");
             usesTimestamp = true;
         }
     }

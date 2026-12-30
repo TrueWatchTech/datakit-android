@@ -255,7 +255,7 @@ public class NetworkTestActivity extends NameTitleActivity {
         }
 
         resourceQueueReproButton.setEnabled(false);
-        resourceQueueResult.setText("正在启动真实并发排队场景…");
+        resourceQueueResult.setText("Starting the queued request test…");
         resourceQueueTimingRepro = new ResourceQueueTimingRepro();
         resourceQueueTimingRepro.start(
                 queueHoldSeconds,

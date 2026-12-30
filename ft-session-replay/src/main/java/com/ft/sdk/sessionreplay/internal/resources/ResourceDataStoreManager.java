@@ -110,6 +110,11 @@ public class ResourceDataStoreManager {
         writeResourcesToStore();
     }
 
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void clearLocalHashes() {
+        knownResources.clear();
+    }
+
     public boolean isReady() {
         return isInitialized.get();
     }
@@ -119,16 +124,15 @@ public class ResourceDataStoreManager {
     }
 
     private void writeResourcesToStore() {
+        DataStoreHandler dataStore = featureSdkCore.getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME).getDataStore();
+        if (dataStore == null) return;
         List<String> resourceKeys;
         synchronized (knownResources) {
             resourceKeys = new ArrayList<>(knownResources);
         }
         ResourceHashesEntry data = new ResourceHashesEntry(storedLastUpdateDateNs.get(), resourceKeys);
 
-        DataStoreHandler dataStore = featureSdkCore.getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME).getDataStore();
-        if (dataStore != null) {
-            dataStore.setValue(DATASTORE_HASHES_ENTRY_NAME, data, null, null, resourceHashesSerializer);
-        }
+        dataStore.setValue(DATASTORE_HASHES_ENTRY_NAME, data, null, null, resourceHashesSerializer);
     }
 
     private void addKnownResource(String resourceKey) {

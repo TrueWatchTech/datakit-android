@@ -5,7 +5,11 @@ import android.content.res.Configuration;
 import androidx.annotation.WorkerThread;
 
 import com.ft.sdk.feature.FeatureSdkCore;
+import com.ft.sdk.feature.Feature;
+import com.ft.sdk.feature.FeatureScope;
 import com.ft.sdk.sessionreplay.SlotIdWebviewBinder;
+import com.ft.sdk.sessionreplay.SessionReplayFeature;
+import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage.Session;
 import com.ft.sdk.sessionreplay.internal.async.ResourceRecordedDataQueueItem;
 import com.ft.sdk.sessionreplay.internal.async.SnapshotRecordedDataQueueItem;
 import com.ft.sdk.sessionreplay.internal.async.TouchEventRecordedDataQueueItem;
@@ -29,6 +33,7 @@ import com.ft.sdk.sessionreplay.model.Wireframe;
 import com.ft.sdk.sessionreplay.recorder.SystemInformation;
 import com.ft.sdk.sessionreplay.utils.SessionReplayRumContext;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -41,13 +46,16 @@ public class RecordedDataProcessor implements Processor {
     private static final String TAG = "RecordedDataProcessor";
     private final ResourceDataStoreManager resourceDataStoreManager;
     private final ResourcesWriter resourcesWriter;
+    private volatile long resourceRevision;
+
     private final RecordWriter writer;
     private final MutationResolver mutationResolver;
     private final NodeFlattener nodeFlattener;
     private final SlotIdWebviewBinder slotIdWebviewBinder;
 
-    private List<Wireframe> prevSnapshot = new LinkedList<>();
+    private List<Wireframe> prevSnapshot = new ArrayList<>();
     private long lastSnapshotTimestamp = 0L;
+    private long previousCaptureNs = Long.MIN_VALUE;
     private boolean forceNewNextViewForLinkView = false;
     private final AtomicLong forceFullSnapshotAfterTimestampNs = new AtomicLong(0L);
     private int previousOrientation = Configuration.ORIENTATION_UNDEFINED;
@@ -72,9 +80,26 @@ public class RecordedDataProcessor implements Processor {
         this.slotIdWebviewBinder = slotIdWebviewBinder;
     }
 
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void resetResourceCache() {
+        if (resourceDataStoreManager == null) return;
+        synchronized (resourceDataStoreManager) {
+            resourceRevision++;
+            resourceDataStoreManager.clearLocalHashes();
+        }
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public Session captureSession() {
+        FeatureScope scope = sdkCore == null ? null : sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME);
+        SessionReplayFeature feature = scope == null ? null : scope.unwrap();
+        return feature == null ? null : feature.session;
+    }
+
     @Override
     @WorkerThread
     public void processResources(ResourceRecordedDataQueueItem item) {
+        long revision = resourceRevision;
         String resourceHash = item.getIdentifier();
         Map<String, Object> globalContext = new HashMap<>(item.getRecordedQueuedItemContext()
                 .getNewRumContext()
@@ -93,44 +118,53 @@ public class RecordedDataProcessor implements Processor {
                 resourceHash,
                 globalContext
         );
-        resourcesWriter.write(enrichedResource, new ResourcesWriter.WriteCallback() {
+        ResourcesWriter.WriteCallback completion = new ResourcesWriter.WriteCallback() {
             @Override
             public void onComplete(boolean success) {
                 item.onWriteFinished(success);
-                if (success && resourceDataStoreManager.isReady()) {
-                    resourceDataStoreManager.cacheResourceHash(resourceHash, globalContext);
+                synchronized (resourceDataStoreManager) {
+                    if (success && revision == resourceRevision && resourceDataStoreManager.isReady()) {
+                        resourceDataStoreManager.cacheResourceHash(resourceHash, globalContext);
+                    }
                 }
             }
-        });
+        };
+        Session session = captureSession();
+        Runnable enqueue = () -> resourcesWriter.write(enrichedResource, completion);
+        if (session == null) enqueue.run();
+        else if (!session.submitCapture(item.getCapturedAtNs(), enqueue)) item.onWriteFinished(false);
     }
 
     @Override
     @WorkerThread
     public void processScreenSnapshots(SnapshotRecordedDataQueueItem item) {
+        Session session = captureSession();
+        if (session != null && session.predatesClear(previousCaptureNs) && !prevSnapshot.isEmpty()) {
+            // Old wireframes cannot be the base for a post-clear mutation or View end.
+            prevSnapshot = new ArrayList<>();
+            prevRumContext = new SessionReplayRumContext();
+        }
         handleSnapshots(
                 item.getRecordedQueuedItemContext().getNewRumContext(),
                 item.getRecordedQueuedItemContext().getTimestamp(),
-                item.getCreationTimeStampInNs(),
+                item.getCapturedAtNs(),
                 item.getNodes(),
                 item.getSystemInformation()
         );
-        prevRumContext = item.getRecordedQueuedItemContext().getNewRumContext();
     }
 
     @Override
     @WorkerThread
     public void processTouchEventsRecords(TouchEventRecordedDataQueueItem item) {
-        handleTouchRecords(
-                item.getRecordedQueuedItemContext().getNewRumContext(),
-                item.getTouchData()
-        );
+        writeRecords(item.getRecordedQueuedItemContext().getNewRumContext(),
+                item.getTouchData(), item.getCapturedAtNs());
     }
 
     @WorkerThread
     public void processViewEnd(ViewEndRecordedDataQueueItem item) {
-        handleViewEndRecord(item.getTimestamp());
+        handleViewEndRecord(item.getTimestamp(), item.getCapturedAtNs());
         prevRumContext = new SessionReplayRumContext();
-        prevSnapshot = new LinkedList<>();
+        prevSnapshot = new ArrayList<>();
         previousOrientation = Configuration.ORIENTATION_UNDEFINED;
         forceNewNextViewForLinkView = false;
         if (slotIdWebviewBinder != null) {
@@ -141,19 +175,10 @@ public class RecordedDataProcessor implements Processor {
     // Internal methods
 
     @WorkerThread
-    private void handleTouchRecords(SessionReplayRumContext rumContext,
-                                    List<MobileRecord> touchData) {
-        EnrichedRecord enrichedRecord = bundleRecordInEnrichedRecord(rumContext, touchData);
-        writer.write(enrichedRecord);
-    }
-
-    private String preCacheViewId = "";
-
-    @WorkerThread
     private void handleSnapshots(SessionReplayRumContext newRumContext, long timestamp,
-                                 long creationTimestampNs,
+                                 long capturedAtNs,
                                  List<Node> snapshots, SystemInformation systemInformation) {
-        List<Wireframe> wireframes = new LinkedList<>();
+        List<Wireframe> wireframes = new ArrayList<>();
         for (Node node : snapshots) {
             wireframes.addAll(nodeFlattener.flattenNode(node));
         }
@@ -170,14 +195,14 @@ public class RecordedDataProcessor implements Processor {
         boolean isSessionReplayErrorSampled = sdkCore.getConsentProvider() == TrackingConsent.SAMPLED_ON_ERROR_SESSION;
         long forceAfterTimestampNs = forceFullSnapshotAfterTimestampNs.get();
         boolean forceFullSnapshot = forceAfterTimestampNs > 0L
-                && creationTimestampNs >= forceAfterTimestampNs
+                && capturedAtNs >= forceAfterTimestampNs
                 && forceFullSnapshotAfterTimestampNs.compareAndSet(forceAfterTimestampNs, 0L);
         boolean fullSnapshotRequired = isNewView || isTimeForFullSnapshot || screenOrientationChanged
                 || forceFullSnapshot;
 
 
         if (isNewView) {
-            handleViewEndRecord(timestamp);
+            handleViewEndRecord(timestamp, capturedAtNs);
             MetaRecord metaRecord = new MetaRecord(
                     timestamp,
                     null,
@@ -239,6 +264,8 @@ public class RecordedDataProcessor implements Processor {
             }
         }
 
+        previousCaptureNs = capturedAtNs;
+        prevRumContext = newRumContext;
         prevSnapshot = wireframes;
         previousOrientation = systemInformation.getScreenOrientation();
 
@@ -261,9 +288,7 @@ public class RecordedDataProcessor implements Processor {
         }
 
         if (!records.isEmpty()) {
-            EnrichedRecord record = bundleRecordInEnrichedRecord(newRumContext, records);
-            writer.write(record);
-//            sdkCore.getInternalLogger().e(TAG, "records"+record.toJson());
+            writeRecords(newRumContext, records, capturedAtNs);
         }
     }
 
@@ -283,22 +308,18 @@ public class RecordedDataProcessor implements Processor {
         forceFullSnapshotAfterTimestampNs.set(System.nanoTime());
     }
 
-    private void handleViewEndRecord(long timestamp) {
-        if (prevRumContext.isValid()) {
+    private void handleViewEndRecord(long timestamp, long capturedAtNs) {
+        Session session = captureSession();
+        if (prevRumContext.isValid() && (session == null || !session.predatesClear(previousCaptureNs))) {
             ViewEndRecord viewEndRecord =
                     new ViewEndRecord(timestamp, null);
-            writer.write(bundleRecordInEnrichedRecord(prevRumContext, List.of(viewEndRecord)));
+            writeRecords(prevRumContext, List.of(viewEndRecord), capturedAtNs);
         }
     }
 
-    private EnrichedRecord bundleRecordInEnrichedRecord(
-            SessionReplayRumContext rumContext, List<MobileRecord> records) {
-        return new EnrichedRecord(
-                rumContext.getApplicationId(),
-                rumContext.getSessionId(),
-                rumContext.getViewId(), false,
-                records, rumContext.getGlobalContext()
-        );
+    private void writeRecords(SessionReplayRumContext context, List<MobileRecord> records, long capturedAtNs) {
+        writer.write(new EnrichedRecord(context.getApplicationId(), context.getSessionId(),
+                context.getViewId(), false, records, context.getGlobalContext(), capturedAtNs));
     }
 
     private boolean isNewView(SessionReplayRumContext newContext) {

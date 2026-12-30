@@ -3,6 +3,7 @@ package com.ft.sdk.sessionreplay.material.internal;
 import static com.ft.sdk.sessionreplay.internal.recorder.mapper.ImageViewMapper.DRAWABLE_CHILD_NAME;
 
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 
 import com.ft.sdk.sessionreplay.ImagePrivacy;
 import com.ft.sdk.sessionreplay.model.Wireframe;
@@ -25,6 +26,8 @@ import java.util.List;
 
 public class ChipWireframeMapper extends TextViewMapper<Chip> {
 
+    private final DefaultDrawableCopier drawableCopier = new DefaultDrawableCopier();
+
     public ChipWireframeMapper(
             ViewIdentifierResolver viewIdentifierResolver,
             ColorStringFormatter colorStringFormatter,
@@ -43,32 +46,29 @@ public class ChipWireframeMapper extends TextViewMapper<Chip> {
     ) {
         List<Wireframe> wireframes = new ArrayList<>();
 
-        GlobalBounds viewGlobalBounds = viewBoundsResolver.resolveViewGlobalBounds(
-                view,
-                mappingContext.getSystemInformation().getScreenDensity()
-        );
-
         float density = mappingContext.getSystemInformation().getScreenDensity();
-        Rect drawableBounds = view.getChipDrawable().getBounds();
+        GlobalBounds viewGlobalBounds = viewBoundsResolver.resolveViewGlobalBounds(view, density);
+        Drawable background = view.getChipDrawable();
+        Rect drawableBounds = background.getBounds();
 
+        // Treat the Chip background as decoration. An image placeholder would overlap its label.
         Wireframe backgroundWireframe = mappingContext.getImageWireframeHelper().createImageWireframeByDrawable(
                 view,
                 ImagePrivacy.MASK_NONE,
                 0,
                 viewGlobalBounds.getX() + Utils.densityNormalized(drawableBounds.left, density),
                 viewGlobalBounds.getY() + Utils.densityNormalized(drawableBounds.top, density),
-                view.getChipDrawable().getIntrinsicWidth(),
-                view.getChipDrawable().getIntrinsicHeight(),
+                background.getIntrinsicWidth(),
+                background.getIntrinsicHeight(),
                 false,
-                view.getChipDrawable(),
-                new DefaultDrawableCopier(),
+                background,
+                drawableCopier,
                 asyncJobStatusCallback,
                 null,
                 null,
                 null,
                 DRAWABLE_CHILD_NAME,
                 null
-
         );
 
         if (backgroundWireframe != null) {

@@ -1,9 +1,89 @@
+# agent 1.7.8
+
+1. Use `addMetric` and `addMetricCount` on `FTMetrics.getInstance()` for numeric points and counters. Custom metrics work without RUM. DataWay requires server support for writing metrics with a Client Token.
+2. Custom metrics sample each point as a whole. A per-call percentage overrides remote `metricsSamplingRate`, which overrides the local `FTMetricsConfig.setMetricsSamplingRate` setting (default 100%). Counts are not scaled.
+3. Pass `ACTIVE`, `STABILITY` or `VITAL` to `FTRUMConfig.setRumMetrics` to enable one or more groups of automatic RUM metrics. These metrics are independent of session and custom metric sampling. Historical crash and ANR metrics omit `userid` unless the user binding predates the incident.
+4. Automatic cold, warm and hot launch Actions now use `app_launch_type` instead of `app_state`. Update launch filters accordingly. Hot starts now include the wait for the first draw after resume, so durations may increase. Fixed missed hot starts during redirects and false warm starts after external Activity results.
+5. Added `FTSdk.isInitialized()` to check the base SDK in the current process. Installation and shutdown are serialized. With debug logging and HttpURLConnection Resource collection enabled, RUM warns about connections created before initialization.
+6. Fixed lost final View updates in both SQLite and file storage. Improved crash metric delivery within the existing 800 ms wait. Remote configuration now preserves application prefixes in custom string values.
+7. With `ft-session-replay` 0.1.11, use `SessionReplayManager.get()` to start or pause native recording, shut down Replay independently, or clear local Replay data even before SDK installation. Pausing native recording leaves external recording and uploads active.
+
+---
+
+# agent 1.7.8-beta03
+
+1. With Session Replay Core 0.1.11-beta03, Heatmap snapshots compute sibling indices once per parent. Replay and RUM clicks continue to use the same permanent IDs. Heatmap remains off by default.
+2. Fixed an account attribution error in historical crash and ANR metrics. When an incident and the current user binding start in the same millisecond, the SDK keeps the metric and omits `userid`.
+
+---
+
+# agent 1.7.8-beta02
+
+1. Automatic `rum_metrics` now include the permitted `device_uuid` and signed-in `userid` across ACTIVE, STABILITY and VITAL. Replayed issues omit the user ID when the original binding cannot be verified. When both launch count and duration are enabled, they share one point. Custom metric tag selection is unchanged.
+2. Set the custom metric sampling percentage with `FTMetricsConfig.setMetricsSamplingRate` (default 100%). New `addMetric` and `addMetricCount` overloads override it for one call. Each point keeps or drops all fields together. Counts are not scaled, and automatic `rum_metrics` are unaffected.
+3. With remote configuration enabled, custom metrics use the cached `metricsSamplingRate` percentage at startup and apply updates to new points. A per-call rate overrides the remote rate, which overrides the local default. After the SDK fetches a configuration that removes the rate, the local default takes effect on the next startup.
+4. Remote configuration now strips the `R.<appId>.` prefix only from the requested application's field names. Custom string values retain their original text in callbacks and in the cache.
+
+---
+# agent 1.7.8-beta01
+
+Runtime behavior matches 1.7.8-alpha05.
+
+**Highlights since 1.7.7**
+
+1. Use `addMetric` and `addMetricCount` on `FTMetrics.getInstance()` for custom metrics. Call `setRumMetrics` on `FTRUMConfig` to collect selected RUM metrics independently of session sampling. DataWay requires server support for Client Token metric ingestion.
+2. Automatic launch Actions now report `app_launch_type` in place of `app_state`. Hot starts end at the first draw after resume, so reported durations can increase.
+3. RUM preserves the final inactive View when it closes in the same millisecond as an active update or while that update is being written. This applies to SQLite and file storage.
+4. Use `FTSdk.isInitialized()` to check SDK availability in the current process. Shutdown clears the flag before releasing resources.
+5. With `ft-session-replay` 0.1.11-beta01, call `startRecording()` and `stopRecording()` on `SessionReplayManager.get()` to control native recording. Use `shutDown()` to stop Replay independently. Call `clearAllSessionReplayData(callback)` to clear local Replay data even before SDK installation.
+
+An active Replay session can still upload cached records and images while cleanup is queued. A successful callback confirms local deletion only.
+
+---
+# agent 1.7.8-alpha05
+
+1. `SessionReplayManager.get().clearAllSessionReplayData(callback)` can now clear local Replay data before `FTSdk.install()` or Replay initialization. It requires no `Context` argument and does not start recording.
+2. With `ft-session-replay` 0.1.11-alpha05, the callback reports failure when the cache directory is inaccessible. An empty or missing directory still counts as a successful cleanup.
+3. With `ft-session-replay` 0.1.11-alpha05, delayed WebView retries no longer restore cleared records after Replay restarts. Replay can retain a new page's first snapshot if recording starts while the retry is still pending.
+4. RUM now reports the final inactive View when it closes in the same millisecond as an active update or while that update is still being written. This applies to both SQLite and file storage.
+
+If Replay is running, it can still upload cached records and images while cleanup is queued. A successful callback confirms local deletion only.
+
+---
+# agent 1.7.8-alpha04
+
+1. Clearing Replay data discards external images still being encoded and allows the same image to be submitted again immediately. Requests already sent are unaffected.
+2. Pausing native recording or shutting down Replay now sets `session_has_replay=false` on the current RUM View. A native pause preserves the flag if an external recorder is still active. With `ft-session-replay` 0.1.11-alpha03, delayed writes from a previous recorder no longer reset the flag to `true` after a pause.
+3. Configuring Replay on an open RUM View preserves the existing recording handoff order. Call `startRecording()` to evaluate an existing RUM View immediately. Otherwise Replay waits for the next ordinary RUM sampling notification.
+4. Replay consent controls are reserved for SDK use. Check permission before initializing the SDK. On withdrawal, stop new work, shut down Replay and the SDK, and wait for successful local Replay cleanup before restarting.
+
+---
+# agent 1.7.8-alpha03
+
+1. Fixed a missing hot start when the returning Activity pauses before its first draw and opens another Activity in the same task. The SDK keeps the original start time and reports one `launch_hot` on the destination's first draw.
+2. When the total cache size limit is reached with `DISCARD_OLDEST`, metric writes now replace old metrics first, followed by the oldest logs and then RUM records if needed. If the cache remains full, only as many new metrics are accepted as records were removed.
+3. `FTSdk.isInitialized()` now returns false as soon as shutdown begins releasing resources. A concurrent installation waits for shutdown to finish so the old SDK cannot clear the new instance.
+4. Sampled Java and native crashes now wait for both the RUM Error and the stability metric within the existing 800 ms limit. Unsampled crashes retain the full 800 ms wait. If the process exits while only the native crash metric is pending, the SDK retries that metric on the next launch without repeating the Error.
+5. With debug logging and HttpURLConnection Resource collection enabled, RUM initialization now logs one warning if connections were created too early for automatic collection. The warning contains no request URLs.
+
+---
+# agent 1.7.8-alpha02
+
+1. Use `SessionReplayManager.get().startRecording()` and `stopRecording()` to control native recording after Replay initialization.
+2. Exclude inactive and placeholder RUM Views from external recording and restore sampling on an already visible page.
+3. Call `SessionReplayManager.get().shutDown()` to stop Replay independently. Repeated setup keeps the active instance. Failed setup releases both uploaders so setup can be retried.
+4. Call `SessionReplayManager.get().clearAllSessionReplayData(callback)` to remove local Replay files asynchronously during recording or after shutdown in the same process. Pass null to skip notification. Otherwise the callback runs once on the main thread and reports false before first initialization or if deletion fails.
+5. Fixed a false warm start when an external result callback opens another Activity in the same task and immediately finishes the original Activity before it resumes. Opening a new page directly from the background still counts as a warm start.
+6. Replay remains optional. Native recording works with `ft-session-replay` 0.1.3 or later. External recorder switching requires 0.1.9 or later. Manual recording and explicit cleanup require 0.1.11-alpha01 or later.
+
+---
 # agent 1.7.8-alpha01
 
 1. Automatic cold, warm and hot launch Actions now report `app_launch_type` and omit `app_state`. Cold launches keep their existing classification. Warm and hot launches report `foreground` for a normal return and `foreground_and_background` if the app goes back into the background during the launch. The wait before a return does not count as an interruption. Other Actions retain `app_state`.
 2. Added `FTMetrics.addMetric` and `addMetricCount` for numeric points and single increments. Optional RUM tags are captured before enqueueing, independently of session sampling. Both DataKit and DataWay use `/v1/write/metric`. DataWay requires server support for Client Token metric ingestion.
 3. Added `FTRUMConfig.setRumMetrics` to opt into stability, activity and performance metrics from enabled RUM collectors independently of session sampling. Historical ANRs now invoke the Issue provider even when the original session was not sampled.
 4. Added `FTSdk.isInitialized()` to check whether the base SDK has successfully installed in the current process and is still running. It is safe to call before installation and after shutdown.
+5. Automatic hot starts (`launch_hot`) now end at the first draw after the Activity resumes. The start time and 10-second background threshold are unchanged. Action durations and optional RUM performance metrics now include the wait for that frame and may be higher than in earlier versions.
 
 # agent 1.7.7
 

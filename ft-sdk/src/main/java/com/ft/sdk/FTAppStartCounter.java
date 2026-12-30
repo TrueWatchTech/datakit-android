@@ -37,6 +37,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 class FTAppStartCounter {
     private static final String TAG = Constants.LOG_TAG_PREFIX + "AppStartCounter";
+    /**
+     * Maximum gap between process start and first Activity creation still treated as a cold start.
+     * A normal foreground cold launch will not spend over 10s before its first Activity (otherwise
+     * ANR is expected). Gaps beyond this threshold almost always indicate a background-prewarmed
+     * process (including Receiver/Provider launches that transiently report IMPORTANCE_FOREGROUND)
+     * or abnormal startup delay, so the launch is classified as warm and rebased to the first
+     * Activity creation time.
+     */
     static final long FIRST_ACTIVITY_GAP_NS = TimeUnit.SECONDS.toNanos(10);
     /**
      * Pending first-launch duration (cold or warm), unit: nanoseconds.
@@ -132,6 +140,8 @@ class FTAppStartCounter {
         if (processStartTimeline == 0) {
             processStartTimeline = readProcessStartTimeline();
         }
+        // Intentional 10s cap: foreground launches exceeding FIRST_ACTIVITY_GAP_NS before the first
+        // Activity are treated as background-prewarmed / abnormal and rebased as a warm launch.
         firstLaunchWarm = firstActivityObservedTimeline > 0
                 && firstActivityObservedTimeline - processStartTimeline > FIRST_ACTIVITY_GAP_NS;
         this.coldStartTimeLineForNanoDuration = firstLaunchWarm

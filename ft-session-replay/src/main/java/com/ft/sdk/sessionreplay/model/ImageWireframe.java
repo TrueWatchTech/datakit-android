@@ -1,5 +1,8 @@
 package com.ft.sdk.sessionreplay.model;
 
+import androidx.annotation.RestrictTo;
+import androidx.annotation.UiThread;
+
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -13,7 +16,7 @@ public class ImageWireframe extends Wireframe {
     private final Long y;
     private final Long width;
     private final Long height;
-    private final WireframeClip clip;
+    private WireframeClip clip;
     private final ShapeStyle shapeStyle;
     private final ShapeBorder border;
     private String base64;
@@ -166,6 +169,17 @@ public class ImageWireframe extends Wireframe {
         } catch (IllegalStateException | NullPointerException e) {
             throw new JsonParseException("Unable to parse json into type ImageWireframe", e);
         }
+    }
+
+    /**
+     * Applies a viewport while building this snapshot, before publishing its nodes.
+     * The image resolver holds this instance until the resource job completes.
+     * Once published, callers must use the copying setClip method instead.
+     */
+    @UiThread
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public void applyViewportClip(WireframeClip clip) {
+        this.clip = clip;
     }
 
     @Override

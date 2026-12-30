@@ -4,9 +4,11 @@
  * Copyright 2016-Present Datadog, Inc.
  */
 package com.ft.sdk.sessionreplay.compose.internal.data
-import com.ft.sdk.sessionreplay.model.*
+import com.ft.sdk.sessionreplay.model.Wireframe
+import com.ft.sdk.sessionreplay.utils.GlobalBounds
 
 internal data class SemanticsWireframe(
     val wireframes: List<Wireframe>,
-    val uiContext: UiContext?
+    val uiContext: UiContext?,
+    val viewport: GlobalBounds? = null
 )

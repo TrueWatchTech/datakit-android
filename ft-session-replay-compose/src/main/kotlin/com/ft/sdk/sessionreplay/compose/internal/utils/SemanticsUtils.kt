@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.view.View
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -17,14 +18,20 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.VectorPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ModifierInfo
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.TextLayoutInput
+import androidx.compose.ui.text.resolveDefaults
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import com.ft.sdk.sessionreplay.ImagePrivacy
 import com.ft.sdk.sessionreplay.RateBasedSampler
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy
@@ -34,16 +41,33 @@ import com.ft.sdk.sessionreplay.compose.SessionReplayHidePropertyKey
 import com.ft.sdk.sessionreplay.compose.TextInputSemanticsPropertyKey
 import com.ft.sdk.sessionreplay.compose.TouchSemanticsPropertyKey
 import com.ft.sdk.sessionreplay.compose.internal.data.BitmapInfo
-import com.ft.sdk.sessionreplay.compose.internal.isLeafNode
+import com.ft.sdk.sessionreplay.compose.internal.data.isLargeBitmap
+import com.ft.sdk.sessionreplay.compose.internal.data.masksBitmap
+import com.ft.sdk.sessionreplay.compose.internal.fillsNonScrollableRoot
 import com.ft.sdk.sessionreplay.compose.internal.isPositionedAtOrigin
+import com.ft.sdk.sessionreplay.compose.internal.replayRole
 import com.ft.sdk.sessionreplay.compose.internal.mappers.semantics.TextLayoutInfo
+import com.ft.sdk.sessionreplay.compose.internal.reflection.Material3Draw
+import com.ft.sdk.sessionreplay.compose.internal.reflection.TextColorReader
+import com.ft.sdk.sessionreplay.internal.recorder.resources.DefaultImageWireframeHelper
 import com.ft.sdk.sessionreplay.utils.GlobalBounds
+import com.ft.sdk.sessionreplay.utils.ImageWireframeHelper
+
+// Combine pixel positions before converting to dp to avoid rounding the two offsets separately.
+internal fun screenBounds(origin: IntOffset, position: Offset, size: Size, density: Float) = GlobalBounds(
+    ((origin.x + position.x) / density).toLong(),
+    ((origin.y + position.y) / density).toLong(),
+    (size.width / density).toLong(),
+    (size.height / density).toLong()
+)
 
 @Suppress("TooManyFunctions")
 internal class SemanticsUtils(
     private val reflectionUtils: ReflectionUtils = ReflectionUtils(),
     private val sampler: RateBasedSampler = RateBasedSampler(BITMAP_TELEMETRY_SAMPLE_RATE)
 ) {
+
+    internal val painterSnapshots by lazy(LazyThreadSafetyMode.NONE) { PainterSnapshots() }
 
     internal fun findRootSemanticsNode(view: View): SemanticsNode? {
         reflectionUtils.apply {
@@ -57,15 +81,15 @@ internal class SemanticsUtils(
         return null
     }
 
-    private fun resolveOuterBounds(semanticsNode: SemanticsNode): GlobalBounds {
-        var currentBounds = resolveInnerBounds(semanticsNode)
-        semanticsNode.layoutInfo.getModifierInfo().filter {
-            reflectionUtils.isPaddingElement(it.modifier)
-        }.forEach {
-            val top = reflectionUtils.getTopPadding(it.modifier)
-            val start = reflectionUtils.getStartPadding(it.modifier)
-            val end = reflectionUtils.getEndPadding(it.modifier)
-            val bottom = reflectionUtils.getBottomPadding(it.modifier)
+    internal fun resolveOuterBounds(innerBounds: GlobalBounds, modifiers: List<ModifierInfo>): GlobalBounds {
+        var currentBounds = innerBounds
+        for (info in modifiers) {
+            val modifier = info.modifier
+            if (!reflectionUtils.isPaddingElement(modifier)) continue
+            val top = reflectionUtils.getTopPadding(modifier)
+            val start = reflectionUtils.getStartPadding(modifier)
+            val end = reflectionUtils.getEndPadding(modifier)
+            val bottom = reflectionUtils.getBottomPadding(modifier)
             currentBounds = GlobalBounds(
                 currentBounds.x - start.toLong(),
                 currentBounds.y - top.toLong(),
@@ -76,96 +100,78 @@ internal class SemanticsUtils(
         return currentBounds
     }
 
-    internal fun resolveBackgroundInfo(semanticsNode: SemanticsNode): List<BackgroundInfo> {
-        val backgroundInfoList = mutableListOf<BackgroundInfo>()
-        // CurrentBackgroundInfo is to store bounds, color and shape information in sequence of modifiers.
-        var currentBackgroundInfo = BackgroundInfo()
-        var currentBounds: GlobalBounds = resolveOuterBounds(semanticsNode)
-        // If the currentBounds is already invalid, return with the existing wireframes
-        if (!isGlobalBoundsValid(globalBounds = currentBounds)) {
-            return backgroundInfoList
-        }
-        val density = semanticsNode.layoutInfo.density
-        // Iterate all the modifiers in user calling sequence, when meet:
-        // -> clip(): calculate the corner radius and update `currentBackgroundInfo`
-        // -> padding(): shrink the bounds from the previous bounds and update `currentBackgroundInfo`
-        // -> background(): retrieve the color and use `currentBackgroundInfo` to generate wireframes,
-        //                  then reset `currentBackgroundInfo`.
-        semanticsNode.layoutInfo.getModifierInfo().forEach { modifierInfo ->
-            if (reflectionUtils.isBackgroundElement(modifierInfo.modifier)) {
-                val color = reflectionUtils.getColor(modifierInfo.modifier)
-                currentBackgroundInfo = currentBackgroundInfo.copy(globalBounds = currentBounds, color = color)
-                backgroundInfoList.add(currentBackgroundInfo)
-                currentBackgroundInfo = BackgroundInfo()
-            } else if (reflectionUtils.isPaddingElement(modifierInfo.modifier)) {
-                currentBounds = shrinkInnerBounds(modifierInfo.modifier, currentBounds)
-                currentBackgroundInfo = currentBackgroundInfo.copy(globalBounds = currentBounds)
-            } else if (reflectionUtils.isGraphicsLayerElement(modifierInfo.modifier)) {
-                val cornerRadius =
-                    resolveClipShape(modifierInfo.modifier, currentBounds, density) ?: 0f
-                currentBackgroundInfo = currentBackgroundInfo.copy(cornerRadius = cornerRadius)
+    internal fun resolveBackgroundInfo(
+        node: SemanticsNode,
+        screenOffsetPx: IntOffset,
+        modifiers: List<ModifierInfo> = node.layoutInfo.getModifierInfo(),
+        outerBounds: GlobalBounds = resolveOuterBounds(resolveInnerBounds(node, screenOffsetPx), modifiers)
+    ): List<BackgroundInfo> {
+        if (!isGlobalBoundsValid(outerBounds)) return emptyList()
+
+        val backgrounds = mutableListOf<BackgroundInfo>()
+        val density = node.layoutInfo.density
+        var bounds = outerBounds
+        var radius = 0f
+        // A clip applies to the next background in modifier order, at the bounds of the clip.
+        for (info in modifiers) {
+            val modifier = info.modifier
+            when {
+                reflectionUtils.isBackgroundElement(modifier) -> {
+                    // A scroll container's semantics may already include its padding. Prefer the
+                    // background's own measured bounds so it cannot expand into a native header.
+                    val measured = resolveModifierBounds(info, density.density, screenOffsetPx)
+                    val area = measured ?: bounds
+                    val shape = reflectionUtils.getShape(modifier)
+                    val corner = if (shape is RoundedCornerShape) resolveCornerRadius(shape, area, density) else 0f
+                    backgrounds.add(BackgroundInfo(area, reflectionUtils.getColor(modifier), maxOf(radius, corner)))
+                    radius = 0f
+                }
+                reflectionUtils.isPaddingElement(modifier) -> bounds = shrinkInnerBounds(modifier, bounds)
+                reflectionUtils.isGraphicsLayerElement(modifier) ->
+                    radius = resolveClipShape(modifier, bounds, density) ?: 0f
             }
         }
-        return backgroundInfoList
+        return backgrounds
     }
 
-    internal fun resolveBackgroundColor(semanticsNode: SemanticsNode): Long? {
-        val backgroundModifierInfo =
-            semanticsNode.layoutInfo.getModifierInfo().firstOrNull { modifierInfo ->
-                reflectionUtils.isBackgroundElement(modifierInfo.modifier)
-            }
-        return backgroundModifierInfo?.let { reflectionUtils.getColor(it.modifier) }
+    internal fun isBackground(info: ModifierInfo): Boolean = reflectionUtils.isBackgroundElement(info.modifier)
+
+    internal fun firstBackground(modifiers: List<ModifierInfo>): Modifier? =
+        modifiers.firstOrNull { isBackground(it) }?.modifier
+
+    internal fun resolveBackgroundColor(background: Modifier?): Long? =
+        background?.let { reflectionUtils.getColor(it) }
+
+    internal fun resolveBackgroundShape(background: Modifier?): Shape? =
+        background?.let { reflectionUtils.getShape(it) }
+
+    internal fun resolveClipCornerRadius(
+        modifiers: List<ModifierInfo>,
+        outerBounds: GlobalBounds,
+        density: Density
+    ): Float? {
+        if (!isGlobalBoundsValid(outerBounds)) return null
+        val clip = modifiers.firstOrNull { reflectionUtils.isGraphicsLayerElement(it.modifier) } ?: return null
+        return resolveClipShape(clip.modifier, outerBounds, density)
     }
 
-    internal fun resolveBackgroundShape(semanticsNode: SemanticsNode): Shape? {
-        val backgroundModifier = semanticsNode.layoutInfo.getModifierInfo().firstOrNull {
-            reflectionUtils.isBackgroundElement(it.modifier)
-        }?.modifier
-        return backgroundModifier?.let { reflectionUtils.getShape(it) }
+    internal fun resolveCheckPath(onDraw: Any?): Path? {
+        if (onDraw == null) return null
+        if (Material3Draw.kind(onDraw) == Material3Draw.Kind.CHECKBOX) return Material3Draw.checkPath(onDraw)
+        return reflectionUtils.getCheckCache(onDraw)?.let { reflectionUtils.getCheckPath(it) }
     }
 
-    internal fun resolveClipCornerRadius(semanticsNode: SemanticsNode): Float? {
-        val currentBounds = resolveOuterBounds(semanticsNode)
-        if (!isGlobalBoundsValid(currentBounds)) {
-            return null
-        }
-        val density = semanticsNode.layoutInfo.density
-        val graphicsLayerModifier = semanticsNode.layoutInfo.getModifierInfo().firstOrNull {
-            reflectionUtils.isGraphicsLayerElement(it.modifier)
-        }?.modifier ?: return null
-        return resolveClipShape(graphicsLayerModifier, currentBounds, density)
-    }
+    internal fun resolveCheckboxFillColor(onDraw: Any?): Long? =
+        resolveOnDrawProperty(onDraw, OnDrawFieldType.FILL_COLOR)
 
-    internal fun resolveCheckPath(semanticsNode: SemanticsNode): Path? =
-        resolveOnDrawInstance(semanticsNode)?.let { onDraw ->
-            reflectionUtils.getCheckCache(onDraw)?.let { checkCache ->
-                reflectionUtils.getCheckPath(checkCache)
-            }
-        }
-
-    internal fun resolveCheckboxFillColor(semanticsNode: SemanticsNode): Long? =
-        resolveOnDrawProperty(
-            semanticsNode,
-            OnDrawFieldType.FILL_COLOR
-        )
-
-    internal fun resolveCheckmarkColor(semanticsNode: SemanticsNode): Long? =
-        resolveOnDrawProperty(
-            semanticsNode,
-            OnDrawFieldType.CHECKMARK_COLOR
-        )
+    internal fun resolveCheckmarkColor(onDraw: Any?): Long? =
+        resolveOnDrawProperty(onDraw, OnDrawFieldType.CHECKMARK_COLOR)
 
     internal fun resolveRadioButtonColor(semanticsNode: SemanticsNode): Long? =
-        resolveOnDrawProperty(
-            semanticsNode,
-            OnDrawFieldType.RADIO_BUTTON_COLOR
-        )
+        resolveOnDrawProperty(resolveOnDrawInstance(semanticsNode), OnDrawFieldType.RADIO_BUTTON_COLOR)
 
-    internal fun resolveBorderColor(semanticsNode: SemanticsNode): Long? =
-        resolveOnDrawProperty(
-            semanticsNode,
-            OnDrawFieldType.BORDER_COLOR
-        )
+    internal fun resolveBorderColor(onDraw: Any?): Long? =
+        resolveOnDrawProperty(onDraw, OnDrawFieldType.BORDER_COLOR)
 
     private fun shrinkInnerBounds(
         modifier: Modifier,
@@ -187,17 +193,13 @@ internal class SemanticsUtils(
         return (globalBounds.width > 0 && globalBounds.height > 0)
     }
 
-    internal fun resolveInnerBounds(semanticsNode: SemanticsNode): GlobalBounds {
+    internal fun resolveInnerBounds(semanticsNode: SemanticsNode, screenOffsetPx: IntOffset): GlobalBounds {
         val offset = semanticsNode.positionInRoot
         // Resolve the measured size.
         // Some semantics node doesn't have InnerLayerCoordinator, so use boundsInRoot as a fallback.
         val size = resolveInnerSize(semanticsNode) ?: semanticsNode.boundsInRoot.size
         val density = semanticsNode.layoutInfo.density.density
-        val width = (size.width / density).toLong()
-        val height = (size.height / density).toLong()
-        val x = (offset.x / density).toLong()
-        val y = (offset.y / density).toLong()
-        return GlobalBounds(x, y, width, height)
+        return screenBounds(screenOffsetPx, offset, size, density)
     }
 
     private fun resolveInnerSize(semanticsNode: SemanticsNode): Size? {
@@ -240,79 +242,134 @@ internal class SemanticsUtils(
         }
     }
 
-    internal fun resolveTextLayoutInfo(semanticsNode: SemanticsNode): TextLayoutInfo? {
+    internal fun resolveTextLayoutInfo(
+        semanticsNode: SemanticsNode,
+        modifiers: List<ModifierInfo>
+    ): TextLayoutInfo? {
         val textLayoutResults = mutableListOf<TextLayoutResult>()
         semanticsNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(
             textLayoutResults
         )
         return textLayoutResults.firstOrNull()?.let { textLayoutResult ->
-            val layoutInput = textLayoutResult.layoutInput
             val multiParagraphCapturedText = if (textLayoutResult.didOverflowHeight) {
                 reflectionUtils.getMultiParagraphCapturedText(textLayoutResult.multiParagraph)
             } else {
                 null
             }
-            val modifierColor = resolveModifierColor(semanticsNode)
-            val textOverflow = resolveTextStringSimpleElementOverflow(semanticsNode)
-            convertTextLayoutInfo(layoutInput, multiParagraphCapturedText, modifierColor, textOverflow)
+            convertTextLayoutInfo(textLayoutResult, multiParagraphCapturedText, TextColorReader.resolve(modifiers))
+        }
+    }
+
+    internal fun isVectorPainter(info: ModifierInfo): Boolean =
+        reflectionUtils.getLocalImagePainter(info.modifier) is VectorPainter
+
+    internal fun getPainterInfo(modifiers: List<ModifierInfo>): ModifierInfo? =
+        reflectionUtils.getPainterInfo(modifiers)
+
+    // A parent can clip boundsInRoot while a background or painter still uses its full layout size.
+    internal fun resolveModifierBounds(
+        info: ModifierInfo?,
+        density: Float,
+        screenOffsetPx: IntOffset
+    ): GlobalBounds? {
+        val coordinates = info?.coordinates ?: return null
+        if (!coordinates.isAttached || density <= 0f) return null
+        return try {
+            val size = coordinates.size
+            val offset = coordinates.positionInRoot()
+            if (size.width <= 0 || size.height <= 0 || !offset.x.isFinite() || !offset.y.isFinite()) return null
+            screenBounds(screenOffsetPx, offset, Size(size.width.toFloat(), size.height.toFloat()), density)
+        } catch (_: IllegalStateException) {
+            // The layout may have detached before reading its position.
+            null
         }
     }
 
     internal fun resolveSemanticsPainter(
-        semanticsNode: SemanticsNode
+        semanticsNode: SemanticsNode,
+        modifiers: List<ModifierInfo>,
+        imagePrivacy: ImagePrivacy,
+        helper: ImageWireframeHelper,
+        painterInfo: ModifierInfo? = getPainterInfo(modifiers)
     ): BitmapInfo? {
-        val (painter, isContextualImage) = resolvePainter(semanticsNode)
-        if (painter == null) return null
-
-        val bitmap = resolveBitmapFromPainter(painter)
-
-        bitmap?.let {
-            sendBitmapInfoTelemetry(it, isContextualImage)
-        }
-
-        val contentScale = reflectionUtils.getContentScale(semanticsNode)
-        val alignment = reflectionUtils.getAlignment(semanticsNode)
-
-        // ALPHA_8 bitmaps cannot be copied to ARGB_8888 directly (copy returns null),
-        // but they are handled separately downstream via Alpha8BitmapConverter.
-        // Hardware bitmaps MUST be copied because Bitmap.compress() throws
-        // IllegalStateException on hardware bitmaps.
-        val finalBitmap = if (bitmap?.config == Bitmap.Config.ALPHA_8) {
-            bitmap
+        val painterModifier = painterInfo?.modifier
+        val painter = resolvePainter(semanticsNode, modifiers, painterModifier) ?: return null
+        val source = resolveBitmapFromPainter(painter) ?: return null
+        if (source.isRecycled) return null
+        val isContextualImage = isLargeBitmap(source.width, source.height, semanticsNode.layoutInfo.density.density)
+        sendBitmapInfoTelemetry(source, isContextualImage)
+        val contentScale = reflectionUtils.getContentScale(painterModifier)
+        // Match the helper's privacy decision before inspecting effects or drawing any pixels.
+        val rendered = if (imagePrivacy.masksBitmap(isContextualImage)) {
+            source
         } else {
-            @Suppress("UnsafeThirdPartyFunctionCall") // isMutable is always false
-            bitmap?.copy(Bitmap.Config.ARGB_8888, false)
+            snapshotIfNeeded(source, painter, semanticsNode, painterInfo, contentScale) ?: source
         }
+        val bitmap = bitmapForMapping(rendered, imagePrivacy, isContextualImage, helper) ?: return null
+        return BitmapInfo(
+            bitmap = bitmap,
+            isContextualImage = isContextualImage,
+            contentScale = contentScale,
+            alignment = reflectionUtils.getAlignment(painterModifier)
+        )
+    }
 
-        return finalBitmap?.let {
-            BitmapInfo(
-                bitmap = it,
-                isContextualImage = isContextualImage,
-                contentScale = contentScale,
-                alignment = alignment
-            )
+    private fun snapshotIfNeeded(
+        source: Bitmap,
+        painter: Painter,
+        node: SemanticsNode,
+        info: ModifierInfo?,
+        scale: ContentScale?
+    ): Bitmap? {
+        val config = source.config
+        if (config != Bitmap.Config.ALPHA_8 && config != Bitmap.Config.ARGB_8888) return null
+        val alpha = reflectionUtils.getPainterAlpha(info?.modifier)
+        val filter = reflectionUtils.getPainterColorFilter(info?.modifier)
+        // VectorPainter can apply an intrinsic tint and RTL mirroring without a modifier filter.
+        if (config == Bitmap.Config.ARGB_8888 && painter !is VectorPainter && alpha == 1f && filter == null) {
+            return null
+        }
+        return painterSnapshots.snapshot(source, painter, node, info, scale, alpha, filter)
+    }
+
+    internal fun bitmapForMapping(
+        source: Bitmap,
+        privacy: ImagePrivacy,
+        contextual: Boolean,
+        helper: ImageWireframeHelper
+    ): Bitmap? {
+        if (source.isRecycled) return null
+        // Only the exact built-in helper can borrow pixels for the duration of this main-thread call.
+        // Older cores synchronously mask, but retain allowed pixels on a background worker.
+        if (helper.javaClass == DefaultImageWireframeHelper::class.java &&
+            (privacy.masksBitmap(contextual) || BitmapSupport.capturesBeforeReturn)
+        ) {
+            return source
+        }
+        // ALPHA_8 is converted separately downstream. Hardware and mutable images need a software copy.
+        return try {
+            if (source.config == Bitmap.Config.ALPHA_8) source else source.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: IllegalStateException) {
+            // The owner may recycle the bitmap between our check and copy. Keep the background.
+            null
         }
     }
 
-    private fun resolvePainter(semanticsNode: SemanticsNode): Pair<Painter?, Boolean> {
-        var isContextualImage = false
-        var painter = reflectionUtils.getLocalImagePainter(semanticsNode)
+    private object BitmapSupport {
+        val capturesBeforeReturn = runCatching {
+            DefaultImageWireframeHelper::class.java.getDeclaredField("CAPTURES_BITMAP_BEFORE_RETURN")
+        }.isSuccess
+    }
 
-        // Try to resolve Coil AsyncImagePainter.
-        if (painter == null) {
-            isContextualImage = true
-            painter = reflectionUtils.getAsyncImagePainter(semanticsNode)
-        }
-        // In some versions of Coil, bitmap painter is nested in `AsyncImagePainter`
-        if (painter != null && reflectionUtils.isAsyncImagePainter(painter)) {
-            isContextualImage = true
-            painter = reflectionUtils.getNestedPainter(painter)
-        }
-        // Try to resolve Coil3 painter if is still null.
-        if (painter == null) {
-            painter = reflectionUtils.getCoil3AsyncImagePainter(semanticsNode)
-        }
-        return painter to isContextualImage
+    private fun resolvePainter(
+        semanticsNode: SemanticsNode,
+        modifiers: List<ModifierInfo>,
+        painterModifier: Modifier?
+    ): Painter? {
+        val painter = reflectionUtils.getLocalImagePainter(painterModifier)
+            ?: reflectionUtils.getAsyncImagePainter(modifiers)
+        return painter?.let { reflectionUtils.unwrapAsyncPainter(it) }
+            ?: reflectionUtils.getCoil3AsyncImagePainter(semanticsNode)
     }
 
     private fun resolveBitmapFromPainter(painter: Painter): Bitmap? {
@@ -332,48 +389,16 @@ internal class SemanticsUtils(
 
     private fun logUnsupportedPainter(painter: Painter?) = Unit
 
-    private fun resolveModifierColor(semanticsNode: SemanticsNode): Color? {
-        val modifier = semanticsNode.layoutInfo.getModifierInfo().firstOrNull {
-            reflectionUtils.isTextStringSimpleElement(it.modifier)
-        }?.modifier
-        return modifier?.let {
-            reflectionUtils.getColorProducerColor(it)
-        }
-    }
-
-    private fun resolveTextStringSimpleElementOverflow(semanticsNode: SemanticsNode): TruncationMode? {
-        val modifier = semanticsNode.layoutInfo.getModifierInfo()
-            .firstOrNull { reflectionUtils.isTextStringSimpleElement(it.modifier) }
-            ?.modifier ?: return null
-
-        val overflowValue = reflectionUtils.getTextStringSimpleElementOverflow(modifier)
-        return overflowValue?.let { overflow ->
-            when (overflow) {
-                is Int -> resolveTextOverflow(overflow)
-                else -> {
-                    // TextOverflow value class may be boxed when accessed via reflection
-                    val overflowInt = extractTextOverflowValue(overflow)
-                    if (overflowInt != null) {
-                        resolveTextOverflow(overflowInt)
-                    } else {
-                        logUnknownOverflowType(overflow)
-                        null
-                    }
-                }
-            }
-        }
-    }
-
-    private fun resolveTextOverflow(overflowMode: Int): TruncationMode? {
-        return when (overflowMode) {
-            TEXT_OVERFLOW_CLIP -> TruncationMode.CLIP
-            TEXT_OVERFLOW_ELLIPSE -> TruncationMode.TAIL
-            TEXT_OVERFLOW_VISIBLE -> null
-            TEXT_OVERFLOW_ELLIPSIS_START -> TruncationMode.HEAD
-            TEXT_OVERFLOW_ELLIPSIS_MIDDLE -> TruncationMode.MIDDLE
-            else -> {
-                logUnknownOverflowOrdinal(overflowMode)
-                null
+    private fun resolveTextOverflow(overflow: TextOverflow): TruncationMode? {
+        return when (overflow) {
+            TextOverflow.Clip -> TruncationMode.CLIP
+            TextOverflow.Ellipsis -> TruncationMode.TAIL
+            TextOverflow.Visible -> null
+            // Start and middle ellipsis are only available in newer Compose versions.
+            else -> when (extractTextOverflowValue(overflow)) {
+                TEXT_OVERFLOW_ELLIPSIS_START -> TruncationMode.HEAD
+                TEXT_OVERFLOW_ELLIPSIS_MIDDLE -> TruncationMode.MIDDLE
+                else -> null
             }
         }
     }
@@ -400,23 +425,30 @@ internal class SemanticsUtils(
 
     private fun logReflectionExtractionFailure(overflowValue: Any, e: Throwable) = Unit
 
-    private fun logUnknownOverflowOrdinal(ordinal: Int) = Unit
-
-    private fun logUnknownOverflowType(overflowValue: Any) = Unit
-
     private fun convertTextLayoutInfo(
-        layoutInput: TextLayoutInput,
+        result: TextLayoutResult,
         multiParagraphCapturedText: String?,
-        modifierColor: Color?,
-        textOverflow: TruncationMode?
+        modifierColor: Color?
     ): TextLayoutInfo {
+        val layoutInput = result.layoutInput
+        val style = layoutInput.style
+        // Unspecified is NaN. Use the same default as Compose's text layout instead
+        // of serializing zero and leaving the player to pick its own font size.
+        val size = if (style.fontSize.value.isNaN()) {
+            resolveDefaults(style, layoutInput.layoutDirection).fontSize
+        } else style.fontSize
         return TextLayoutInfo(
+            // didOverflowWidth can be true for subpixel rounding on an otherwise
+            // complete heading. Do not widen a clipped or ellipsized line.
+            singleLine = result.lineCount == 1 && !result.didOverflowHeight && !result.isLineEllipsized(0) &&
+                (!result.didOverflowWidth || (result.getLineEnd(0) == layoutInput.text.length &&
+                    result.getLineRight(0) <= result.size.width + 1f)),
             text = multiParagraphCapturedText ?: resolveAnnotatedString(layoutInput.text),
             color = modifierColor?.value ?: layoutInput.style.color.value,
             textAlign = layoutInput.style.textAlign,
-            fontSize = layoutInput.style.fontSize.value.toLong(),
+            fontSize = size.value.toLong(),
             fontFamily = layoutInput.style.fontFamily,
-            textOverflow = textOverflow
+            textOverflow = resolveTextOverflow(layoutInput.overflow)
         )
     }
 
@@ -436,15 +468,25 @@ internal class SemanticsUtils(
         return semanticsNode.config.getOrNull(SessionReplayHidePropertyKey) ?: false
     }
 
-    internal fun isNodePositionUnavailable(semanticsNode: SemanticsNode): Boolean {
-        return semanticsNode.isLeafNode() && semanticsNode.isPositionedAtOrigin()
+    internal fun isNodePositionUnavailable(semanticsNode: SemanticsNode, isLeaf: Boolean): Boolean {
+        if (!isLeaf || !semanticsNode.isPositionedAtOrigin()) return false
+        if (!semanticsNode.fillsNonScrollableRoot()) return true
+        val role = semanticsNode.config.replayRole()
+        if (role == Role.Image) return false
+        // Only let full-screen backdrops through the origin guard, not text or inputs.
+        if (role != null || semanticsNode.config.contains(SemanticsProperties.Text) ||
+            semanticsNode.config.contains(SemanticsProperties.EditableText)) return true
+        return semanticsNode.layoutInfo.getModifierInfo().none { info ->
+            isBackground(info) || (reflectionUtils.isDrawBehindElementClass(info.modifier) &&
+                Material3Draw.kind(reflectionUtils.getOnDraw(info.modifier)) == Material3Draw.Kind.SCRIM)
+        }
     }
 
     internal fun getInteropView(semanticsNode: SemanticsNode): View? {
         return reflectionUtils.getInteropView(semanticsNode)
     }
 
-    private fun resolveOnDrawInstance(semanticsNode: SemanticsNode): Any? {
+    internal fun resolveOnDrawInstance(semanticsNode: SemanticsNode): Any? {
         val drawBehindElement =
             semanticsNode.layoutInfo.getModifierInfo().firstOrNull { modifierInfo ->
                 reflectionUtils.isDrawBehindElementClass(modifierInfo.modifier)
@@ -455,9 +497,7 @@ internal class SemanticsUtils(
         }
     }
 
-    private fun resolveOnDrawProperty(semanticsNode: SemanticsNode, fieldType: OnDrawFieldType): Long? {
-        val onDrawInstance = resolveOnDrawInstance(semanticsNode)
-
+    private fun resolveOnDrawProperty(onDrawInstance: Any?, fieldType: OnDrawFieldType): Long? {
         val color = onDrawInstance?.let {
             when (fieldType) {
                 OnDrawFieldType.FILL_COLOR -> {
@@ -475,9 +515,12 @@ internal class SemanticsUtils(
             }
         }
 
-        val result = (color?.value as? Color)?.value
-
-        return result?.toLong()
+        // A custom Material color provider may use a derived State that fails outside draw.
+        return try {
+            (color?.value as? Color)?.value?.toLong()
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
     internal fun getProgressBarRangeInfo(semanticsNode: SemanticsNode): ProgressBarRangeInfo? {
@@ -501,9 +544,6 @@ internal class SemanticsUtils(
         private const val OVERFLOW_TYPE_KEY = "overflow.type"
         private const val ERROR_TYPE_KEY = "error.type"
 
-        internal const val TEXT_OVERFLOW_CLIP = 1
-        internal const val TEXT_OVERFLOW_ELLIPSE = 2
-        internal const val TEXT_OVERFLOW_VISIBLE = 3
         internal const val TEXT_OVERFLOW_ELLIPSIS_START = 4
         internal const val TEXT_OVERFLOW_ELLIPSIS_MIDDLE = 5
     }

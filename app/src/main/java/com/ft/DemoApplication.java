@@ -131,7 +131,9 @@ public class DemoApplication extends BaseApplication {
     }
 
     private static FTSDKConfig buildFTSDKConfig(Context context) {
-        FTSDKConfig ftSDKConfig = FTSDKConfig.builder(BuildConfig.DATAWAY_URL,BuildConfig.CLIENT_TOKEN)
+        FTSDKConfig ftSDKConfig = (BuildConfig.REPLAY_GALLERY_DATAKIT
+                ? FTSDKConfig.builder(BuildConfig.DATAKIT_URL)
+                : FTSDKConfig.builder(BuildConfig.DATAWAY_URL, BuildConfig.CLIENT_TOKEN))
                 .setDebug(true)//Set whether it's debug
                 .setAutoSync(true)
                 .setCustomSyncPageSize(10)
@@ -141,7 +143,7 @@ public class DemoApplication extends BaseApplication {
                 .setSyncSleepTime(100)
                 .enableLimitWithCacheSize(31457280)
                 .setEnableDataFilter(true)
-                .setRemoteConfiguration(true)
+                .setRemoteConfiguration(!BuildConfig.REPLAY_GALLERY_DATAKIT)
                 .setRemoteConfigurationCallBack(new FTRemoteConfigManager.FetchResult() {
                     @Override
                     public void onResult(boolean success) {

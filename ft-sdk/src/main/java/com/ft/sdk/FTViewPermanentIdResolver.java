@@ -11,6 +11,8 @@ import com.ft.sdk.garble.utils.Utils;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.Map;
 
 final class FTViewPermanentIdResolver {
     private static final char[] HEX_ARRAY = "0123456789abcdef".toCharArray();
@@ -19,7 +21,11 @@ final class FTViewPermanentIdResolver {
     }
 
     static String resolve(View view) {
-        String path = resolvePath(view);
+        return resolve(view, null);
+    }
+
+    static String resolve(View view, Map<View, Integer> siblingIndices) {
+        String path = resolvePath(view, siblingIndices);
         if (Utils.isNullOrEmpty(path)) {
             return null;
         }
@@ -27,6 +33,10 @@ final class FTViewPermanentIdResolver {
     }
 
     static String resolvePath(View view) {
+        return resolvePath(view, null);
+    }
+
+    private static String resolvePath(View view, Map<View, Integer> siblingIndices) {
         if (view == null) {
             return null;
         }
@@ -39,7 +49,7 @@ final class FTViewPermanentIdResolver {
         StringBuilder viewPath = new StringBuilder();
         View current = view;
         while (current != null) {
-            viewPath.insert(0, "/" + resolveViewSegment(current));
+            viewPath.insert(0, "/" + resolveViewSegment(current, siblingIndices));
             ViewParent parent = current.getParent();
             current = parent instanceof View ? (View) parent : null;
         }
@@ -85,14 +95,14 @@ final class FTViewPermanentIdResolver {
         return view.getClass().getName();
     }
 
-    private static String resolveViewSegment(View view) {
+    private static String resolveViewSegment(View view, Map<View, Integer> siblingIndices) {
         String resourceName = resolveResourceName(view);
         if (!Utils.isNullOrEmpty(resourceName)) {
-            return escape(resourceName) + "#" + resolveSameClassSiblingIndex(view);
+            return escape(resourceName) + "#" + resolveSameClassSiblingIndex(view, siblingIndices);
         }
 
         String className = view.getClass().getName();
-        return "cls:" + escape(className) + "#" + resolveSameClassSiblingIndex(view);
+        return "cls:" + escape(className) + "#" + resolveSameClassSiblingIndex(view, siblingIndices);
     }
 
     private static String resolveResourceName(View view) {
@@ -113,13 +123,34 @@ final class FTViewPermanentIdResolver {
         }
     }
 
-    private static int resolveSameClassSiblingIndex(View view) {
+    private static int resolveSameClassSiblingIndex(View view, Map<View, Integer> siblingIndices) {
+        if (siblingIndices != null) {
+            Integer cached = siblingIndices.get(view);
+            if (cached != null) return cached;
+        }
         ViewParent parent = view.getParent();
         if (!(parent instanceof ViewGroup)) {
             return 0;
         }
 
         ViewGroup parentGroup = (ViewGroup) parent;
+        if (siblingIndices != null) {
+            // Count all siblings, including invisible or unmapped ones, just like the RUM click path.
+            Map<Class<?>, Integer> counts = new HashMap<>();
+            int size = parentGroup.getChildCount();
+            for (int i = 0; i < size; i++) {
+                View child = parentGroup.getChildAt(i);
+                if (child == null) continue;
+                Class<?> type = child.getClass();
+                Integer count = counts.get(type);
+                int ordinal = count == null ? 0 : count;
+                siblingIndices.put(child, ordinal);
+                counts.put(type, ordinal + 1);
+            }
+            Integer index = siblingIndices.get(view);
+            return index == null ? 0 : index;
+        }
+
         int index = 0;
         Class<?> viewClass = view.getClass();
         for (int i = 0; i < parentGroup.getChildCount(); i++) {

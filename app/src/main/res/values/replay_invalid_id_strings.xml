@@ -1,0 +1,8 @@
+<resources>
+    <string name="replay_invalid_id_entry">Invalid ID Test</string>
+    <string name="replay_invalid_id_description">Tap a row or scroll and check Logcat for “Invalid ID”. Use dynamic IDs to reproduce the issue and resource IDs for comparison. Replay settings stay the same. Automatic action tracking resumes when you leave.</string>
+    <string name="replay_invalid_id_dynamic">Dynamic IDs</string>
+    <string name="replay_invalid_id_resource">Resource IDs</string>
+    <string name="replay_invalid_id_status">%1$s · Automatic action tracking paused</string>
+    <string name="replay_invalid_id_row">Item %1$d · Taps (%2$d)</string>
+</resources>

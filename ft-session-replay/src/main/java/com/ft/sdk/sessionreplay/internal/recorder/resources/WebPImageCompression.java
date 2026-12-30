@@ -14,6 +14,7 @@ public class WebPImageCompression implements ImageCompression {
     private static final String TAG = "WebPImageCompression";
     private static final byte[] EMPTY_BYTEARRAY = new byte[0];
     private static final int IMAGE_QUALITY = 75;
+    private static final int INITIAL_BUFFER_LIMIT = 64 * 1024;
     private static final String IMAGE_COMPRESSION_ERROR = "Error while compressing the image.";
 
     private final InternalLogger logger;
@@ -54,11 +55,14 @@ public class WebPImageCompression implements ImageCompression {
 
     @WorkerThread
     public byte[] compressBitmap(Bitmap bitmap, int quality) {
-        ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream(bitmap.getAllocationByteCount());
+        ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream(
+                Math.min(INITIAL_BUFFER_LIMIT, bitmap.getAllocationByteCount()));
         Bitmap.CompressFormat imageFormat = getImageCompressionFormat();
 
         try {
-            bitmap.compress(imageFormat, Math.max(0, Math.min(100, quality)), byteArrayOutputStream);
+            if (!bitmap.compress(imageFormat, Math.max(0, Math.min(100, quality)), byteArrayOutputStream)) {
+                return EMPTY_BYTEARRAY;
+            }
         } catch (IllegalStateException e) {
             logger.e(TAG, IMAGE_COMPRESSION_ERROR, e);
             return EMPTY_BYTEARRAY;

@@ -132,7 +132,7 @@ final class SessionReplayBridge {
 
     static void stop() {
         Object manager = getManagerIfEnabled();
-        invokeDeclared(manager, "stop");
+        if (manager != null) ((SessionReplayManager) manager).shutDown();
     }
 
     static void sendSessionRenewed(String sessionId, CollectType collectType, boolean forceFresh) {
@@ -421,19 +421,6 @@ final class SessionReplayBridge {
                 method.setAccessible(true);
             }
             return method.invoke(target, args);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Object invokeDeclared(Object target, String methodName) {
-        if (target == null) {
-            return null;
-        }
-        try {
-            Method method = target.getClass().getDeclaredMethod(methodName);
-            method.setAccessible(true);
-            return method.invoke(target);
         } catch (Throwable ignored) {
             return null;
         }

@@ -23,7 +23,7 @@ internal class ComposeHiddenMapper(
         asyncJobStatusCallback: AsyncJobStatusCallback
     ): SemanticsWireframe? {
         val id = resolveId(semanticsNode)
-        val viewGlobalBounds = resolveBounds(semanticsNode)
+        val viewGlobalBounds = resolveBounds(semanticsNode, parentContext)
         return SemanticsWireframe(
             wireframes = PlaceholderWireframe(
                 id,

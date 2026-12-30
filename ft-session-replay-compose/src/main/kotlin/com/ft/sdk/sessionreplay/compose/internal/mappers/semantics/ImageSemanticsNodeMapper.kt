@@ -8,7 +8,11 @@ import com.ft.sdk.sessionreplay.model.*
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutInfo
 import androidx.compose.ui.semantics.SemanticsNode
+import com.ft.sdk.sessionreplay.ImagePrivacy
+import com.ft.sdk.sessionreplay.TextAndInputPrivacy
+import com.ft.sdk.sessionreplay.compose.internal.data.masksBitmap
 import com.ft.sdk.sessionreplay.compose.internal.data.BitmapInfo
 import com.ft.sdk.sessionreplay.compose.internal.data.SemanticsWireframe
 import com.ft.sdk.sessionreplay.compose.internal.data.UiContext
@@ -27,31 +31,37 @@ internal class ImageSemanticsNodeMapper(
         parentContext: UiContext,
         asyncJobStatusCallback: AsyncJobStatusCallback
     ): SemanticsWireframe {
-        val containerBounds = resolveBounds(semanticsNode)
-        val bitmapInfo = semanticsUtils.resolveSemanticsPainter(semanticsNode)
-        val containerFrames = resolveModifierWireframes(semanticsNode).toMutableList()
+        val modifiers = semanticsNode.layoutInfo.getModifierInfo()
+        val painterInfo = semanticsUtils.getPainterInfo(modifiers)
+        val containerBounds = semanticsUtils.resolveModifierBounds(
+            painterInfo, parentContext.density, parentContext.screenOffsetPx
+        ) ?: resolveBounds(semanticsNode, parentContext)
         val imagePrivacy =
             semanticsUtils.getImagePrivacyOverride(semanticsNode) ?: parentContext.imagePrivacy
-        val imageShapeStyle = resolveModifierShapeStyle(semanticsNode)?.let {
-            ShapeStyle(null, null, it.cornerRadius)
-        }
+        val bitmapInfo = semanticsUtils.resolveSemanticsPainter(
+            semanticsNode, modifiers, imagePrivacy, parentContext.imageWireframeHelper, painterInfo
+        )
+        val outerBounds = semanticsUtils.resolveOuterBounds(containerBounds, modifiers)
+        val backgrounds = semanticsUtils.resolveBackgroundInfo(
+            semanticsNode, parentContext.screenOffsetPx, modifiers, outerBounds
+        )
+        val containerFrames = resolveModifierWireframes(semanticsNode, backgrounds)
         val imageWireframe = if (bitmapInfo != null) {
-            val scaledImageInfo = calculateScaledImageBounds(
-                containerBounds = containerBounds,
-                bitmapInfo = bitmapInfo,
-                density = parentContext.density
-            )
-            parentContext.imageWireframeHelper.createImageWireframeByBitmap(
-                semanticsNode.id.toLong(),
-                scaledImageInfo.bounds,
-                bitmapInfo.bitmap,
-                parentContext.density,
-                bitmapInfo.isContextualImage,
-                imagePrivacy,
-                asyncJobStatusCallback,
-                scaledImageInfo.clipping,
-                imageShapeStyle,
-                null
+            // Images use the first clip at the outer bounds, then the last background radius.
+            val radius = semanticsUtils.resolveClipCornerRadius(
+                modifiers, outerBounds, semanticsNode.layoutInfo.density
+            ) ?: backgrounds.lastOrNull()?.cornerRadius
+            // With invalid bounds no background frame is emitted, but the style may still exist.
+            val imageShapeStyle = if (radius != null) {
+                ShapeStyle(null, null, radius)
+            } else {
+                val background = semanticsUtils.firstBackground(modifiers)
+                semanticsUtils.resolveBackgroundColor(background)?.let { convertColor(it) }
+                    ?.let { ShapeStyle(null, null, null) }
+            }
+            createImage(
+                semanticsNode.id.toLong(), containerBounds, bitmapInfo, parentContext,
+                imagePrivacy, asyncJobStatusCallback, imageShapeStyle
             )
         } else {
             null
@@ -63,6 +73,49 @@ internal class ImageSemanticsNodeMapper(
         return SemanticsWireframe(
             wireframes = containerFrames,
             uiContext = null
+        )
+    }
+
+    // Called only for known non-semantic Material slots. Never use the owner's
+    // bounds or treat an arbitrary bitmap or asynchronous painter as an icon.
+    fun decoration(
+        owner: SemanticsNode,
+        icon: LayoutInfo,
+        context: UiContext,
+        jobs: AsyncJobStatusCallback
+    ): Wireframe? {
+        val inputPrivacy = semanticsUtils.getTextAndInputPrivacyOverride(owner) ?: context.textAndInputPrivacy
+        val privacy = semanticsUtils.getImagePrivacyOverride(owner) ?: context.imagePrivacy
+        if (owner.config.isClearingSemantics || inputPrivacy != TextAndInputPrivacy.MASK_SENSITIVE_INPUTS ||
+            privacy == ImagePrivacy.MASK_ALL
+        ) return null
+        val modifiers = icon.getModifierInfo()
+        if (modifiers.size != 1 && (modifiers.size != 2 ||
+                modifiers[0].modifier.javaClass.name != "androidx.compose.foundation.layout.SizeElement")
+        ) return null
+        val painter = semanticsUtils.getPainterInfo(modifiers) ?: return null
+        if (painter !== modifiers.last() || !semanticsUtils.isVectorPainter(painter)) return null
+        val bounds = semanticsUtils.resolveModifierBounds(painter, context.density, context.screenOffsetPx) ?: return null
+        val bitmap = semanticsUtils.resolveSemanticsPainter(
+            owner, modifiers, privacy, context.imageWireframeHelper, painter
+        ) ?: return null
+        if (privacy.masksBitmap(bitmap.isContextualImage)) return null
+        return createImage(icon.semanticsId.toLong(), bounds, bitmap, context, privacy, jobs, null)
+    }
+
+    private fun createImage(
+        id: Long,
+        bounds: GlobalBounds,
+        bitmap: BitmapInfo,
+        context: UiContext,
+        privacy: ImagePrivacy,
+        jobs: AsyncJobStatusCallback,
+        shape: ShapeStyle?
+    ): Wireframe? {
+        val scaled = calculateScaledImageBounds(bounds, bitmap, context.density)
+        return context.imageWireframeHelper.createImageWireframeByBitmap(
+            id, scaled.bounds, bitmap.bitmap, context.density, bitmap.isContextualImage, privacy,
+            jobs, scaled.clipping, shape, null
         )
     }
 
@@ -232,7 +285,7 @@ internal class ImageSemanticsNodeMapper(
 
         val needsClipping = hasClipping(left, top, right, bottom)
         return if (needsClipping) {
-            WireframeClip(left, top, right, bottom)
+            WireframeClip(top, bottom, left, right)
         } else {
             null
         }

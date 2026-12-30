@@ -177,6 +177,50 @@ public class FTHeatMapSwitchTest {
         assertEquals("caller-display", fields.get(Constants.KEY_RUM_DISPLAY));
     }
 
+    @Test
+    public void snapshotIndexesEachSiblingOnceAndRebuildsAfterReorder() throws Exception {
+        HeatMapTestConfig.set(new FTRUMConfig().setRumAppId("test-app").setEnableHeatMap(true));
+        CountingResources resources = new CountingResources();
+        class CountingParent extends FrameLayout {
+            int calls;
+            CountingParent(Context context) { super(context); }
+            @Override public View getChildAt(int i) {
+                calls++;
+                return super.getChildAt(i);
+            }
+        }
+        CountingParent root = new CountingParent(contextWith(resources));
+        root.layout(0, 0, 200, 200);
+        int n = 200;
+        View[] children = new View[n];
+        for (int i = 0; i < n; i++) {
+            children[i] = target(resources, i % 2 == 0 ? android.R.id.text1 : View.NO_ID);
+            children[i].setBackgroundColor(Color.RED);
+            root.addView(children[i]);
+        }
+        SnapshotProducer producer = producer();
+        SystemInformation system = new SystemInformation(new GlobalBounds(0, 0, 200, 200), 0, 1f, null);
+        for (int pass = 0; pass < 2; pass++) {
+            root.calls = 0;
+            Node capture = producer.produce(root, system, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS,
+                    ImagePrivacy.MASK_NONE, null);
+            assertEquals(n, capture.getChildren().size());
+            // One pass for traversal, one for sibling indexing.
+            assertEquals(2 * n, root.calls);
+            java.util.Set<String> ids = new java.util.HashSet<>();
+            int i = 0;
+            for (Node child : capture.getChildren()) {
+                String id = child.getWireframes().get(0).getPermanentId();
+                assertNotNull(id);
+                assertEquals(FTViewPermanentIdResolver.resolve(root.getChildAt(i++)), id);
+                ids.add(id);
+            }
+            assertEquals(n, ids.size());
+            root.removeView(children[0]);
+            root.addView(children[0]);
+        }
+    }
+
     private SnapshotProducer producer() {
         NoOpInternalLogger logger = new NoOpInternalLogger();
         ViewWireframeMapper mapper = new ViewWireframeMapper(DefaultViewIdentifierResolver.get(),

@@ -1,6 +1,8 @@
 package com.ft.sdk;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Looper;
 import android.view.View;
@@ -33,7 +35,7 @@ public class FTWarmLaunchLifecycleTest {
     private FTAppStartCounter counter;
     private LifeCircleTraceCallback life;
     private final List<ActionSourceType> actions = new ArrayList<>();
-    private final List<ActivityController<Activity>> controllers = new ArrayList<>();
+    private final List<ActivityController<? extends Activity>> controllers = new ArrayList<>();
 
     @Before public void setup() {
         counter = FTAppStartCounter.get();
@@ -52,16 +54,19 @@ public class FTWarmLaunchLifecycleTest {
 
     @After public void cleanup() {
         life.release();
-        for (ActivityController<Activity> controller : controllers) controller.pause().stop().destroy();
+        for (ActivityController<? extends Activity> controller : controllers) controller.pause().stop().destroy();
         counter.appStateMonitor.stop();
         Whitebox.setInternalState(FTRUMConfigManager.get(), "config", (Object) null);
     }
 
     private Activity create() {
-        ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class)
-                .create().start().resume().visible();
+        return create(Activity.class, new Intent());
+    }
+
+    private <T extends Activity> T create(Class<T> type, Intent intent) {
+        ActivityController<T> controller = Robolectric.buildActivity(type, intent).create().start().resume().visible();
         controllers.add(controller);
-        Activity activity = controller.get();
+        T activity = controller.get();
         activity.setContentView(new View(activity));
         if (Build.VERSION.SDK_INT >= 29) life.onPreOnCreate(activity);
         else life.onLegacyCreated(activity);
@@ -85,15 +90,92 @@ public class FTWarmLaunchLifecycleTest {
         Whitebox.setInternalState(life, "alreadySleep", longSleep);
     }
 
-    @Test public void existingActivityReturnRemainsHotAndDoesNotWaitForDraw() {
+    @Test public void existingActivityReturnReportsHotOnceAfterFirstDraw() {
         Activity page = create();
         resume(page);
         background(true);
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS);
         resume(page);
+        assertTrue(actions.isEmpty());
+        draw(page);
+        draw(page);
         assertEquals(Arrays.asList(ActionSourceType.LAUNCH_HOT), actions);
+    }
+
+    @Test public void hotDrawBeforeLegacyPostResumeIsCountedOnlyOnce() {
+        Activity page = create();
+        resume(page);
+        background(true);
+        life.onPreStart(page);
+        life.onPreResume(page);
+        life.registerFirstFrame(page);
+        draw(page);
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_HOT), actions);
+        life.onPostResume(page);
         draw(page);
         assertEquals(1, actions.size());
+    }
+
+    @Test public void legacyHotReturnCanRegisterAtPostResumeAndRespectsTrackingAtDraw() {
+        Activity page = create();
+        resume(page);
+        FTRUMConfig config = FTRUMConfigManager.get().getConfig();
+        background(true);
+        life.onPreStart(page);
+        config.setEnableTraceUserAction(false);
+        life.registerFirstFrame(page);
+        config.setEnableTraceUserAction(true);
+        life.onPostResume(page);
+        draw(page);
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_HOT), actions);
+
+        background(true);
+        resume(page);
+        config.setEnableTraceUserAction(false);
+        draw(page);
+        config.setEnableTraceUserAction(true);
+        draw(page);
+        assertEquals(1, actions.size());
+    }
+
+    @Test public void interruptedHotReturnCanOnlyFinishOnItsOwnActivity() {
+        Activity page = create();
+        resume(page);
+        background(true);
+        life.onPreStart(page);
+        life.onPostResume(page);
+        life.cancelFirstFrame(page);
+        background(false);
+        draw(page);
+        assertTrue(actions.isEmpty());
+
+        Activity replacement = create();
+        resume(replacement);
+        draw(page);
+        draw(replacement);
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_WARM), actions);
+    }
+
+    @Test public void destroyedActivityCannotFinishHotReturn() {
+        Activity page = create();
+        resume(page);
+        background(true);
+        life.onPreStart(page);
+        life.onPostResume(page);
+        life.onPostDestroy(page);
+        draw(page);
+        assertTrue(actions.isEmpty());
+    }
+
+    @Test public void releaseInvalidatesAlreadyQueuedHotDraw() {
+        Activity page = create();
+        resume(page);
+        background(true);
+        resume(page);
+        page.findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
+        life.release();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(actions.isEmpty());
     }
 
     @Test public void shortReturnToExistingActivityDoesNotProduceLaunch() {
@@ -127,6 +209,166 @@ public class FTWarmLaunchLifecycleTest {
         assertTrue(actions.isEmpty());
         draw(replacement);
         assertEquals(Arrays.asList(ActionSourceType.LAUNCH_WARM), actions);
+    }
+
+    public static class TaskActivity extends Activity {
+        @Override public int getTaskId() { return getIntent().getIntExtra("task", 12); }
+    }
+
+    @Test public void hotReturnRedirectedBeforeDrawKeepsOriginAndFinishesOnceOnTarget() {
+        TaskActivity source = create(TaskActivity.class, new Intent());
+        resume(source);
+        background(true);
+        life.onPreStart(source);
+        life.onPreResume(source);
+        life.onPostResume(source);
+        Object original = Whitebox.getInternalState(life, "pendingHotStart");
+        assertNotNull(original);
+        life.cancelFirstFrame(source);
+
+        TaskActivity target = create(TaskActivity.class, editorIntent(source));
+        life.onPreStart(target);
+        life.onPreResume(target);
+        life.onPostResume(target);
+        assertSame(original, Whitebox.getInternalState(life, "pendingHotStart"));
+        life.onPostDestroy(source);
+        draw(source);
+        assertTrue(actions.isEmpty());
+        draw(target);
+        draw(target);
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_HOT), actions);
+    }
+
+    @Test public void queuedDrawFromPreviousActivityCannotFinishRedirectedHotReturn() {
+        TaskActivity source = create(TaskActivity.class, new Intent());
+        TaskActivity target = create(TaskActivity.class, editorIntent(source));
+        resume(source);
+        background(true);
+        life.onPreStart(source);
+        life.onPostResume(source);
+        source.findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
+        life.cancelFirstFrame(source);
+        life.onPreStart(target);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(actions.isEmpty());
+        life.onPostResume(target);
+        draw(target);
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_HOT), actions);
+    }
+
+    @Test public void pausedHotReturnDoesNotTransferToAnotherTask() {
+        TaskActivity source = create(TaskActivity.class, new Intent());
+        resume(source);
+        background(true);
+        life.onPreStart(source);
+        life.onPostResume(source);
+        life.cancelFirstFrame(source);
+        openEditor(editorIntent(source).putExtra("task", 34));
+        draw(source);
+        assertTrue(actions.isEmpty());
+    }
+
+    private Intent editorIntent(Activity host) {
+        return new Intent(host, TaskActivity.class)
+                .putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://" + host.getPackageName()));
+    }
+
+    private TaskActivity openEditor(Intent intent) {
+        TaskActivity editor = create(TaskActivity.class, intent);
+        life.onPreStart(editor);
+        life.onPreResume(editor);
+        if (Build.VERSION.SDK_INT < 29) life.registerFirstFrame(editor);
+        life.onPostResume(editor);
+        draw(editor);
+        return editor;
+    }
+
+    @Test @Config(sdk = {21, 23, 28, 31})
+    public void resultNavigationFinishingHostBeforeResumeDoesNotReportWarmOrHot() {
+        for (boolean longSleep : new boolean[]{false, true}) {
+            TaskActivity host = create(TaskActivity.class, new Intent());
+            resume(host);
+            background(longSleep);
+            host.finish();
+            TaskActivity editor = openEditor(editorIntent(host));
+            life.onPostDestroy(host);
+            draw(editor);
+            assertTrue(actions.isEmpty());
+            life.onPostDestroy(editor);
+        }
+    }
+
+    @Test public void resultNavigationDoesNotSuppressNextWarmOrHotReturn() {
+        TaskActivity host = create(TaskActivity.class, new Intent());
+        resume(host);
+        background(true);
+        host.finish();
+        TaskActivity editor = openEditor(editorIntent(host));
+        life.onPostDestroy(host);
+        background(true);
+        life.onPreStart(editor);
+        life.onPreResume(editor);
+        life.onPostResume(editor);
+        draw(editor);
+        background(false);
+        openEditor(editorIntent(editor));
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_HOT, ActionSourceType.LAUNCH_WARM), actions);
+    }
+
+    @Test public void otherEntriesRemainWarmWhileHostFinishes() {
+        TaskActivity host = create(TaskActivity.class, new Intent());
+        resume(host);
+        Intent[] entries = {
+                editorIntent(host).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                editorIntent(host).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY),
+                editorIntent(host).setAction(Intent.ACTION_MAIN),
+                editorIntent(host).setAction(Intent.ACTION_VIEW),
+                editorIntent(host).putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://other.app")),
+                new Intent(host, TaskActivity.class),
+                editorIntent(host).putExtra("task", 34)
+        };
+        for (Intent entry : entries) {
+            background(true);
+            host.finish();
+            TaskActivity next = openEditor(entry);
+            life.onPostDestroy(host);
+            host = next;
+        }
+        assertEquals(java.util.Collections.nCopies(entries.length, ActionSourceType.LAUNCH_WARM), actions);
+    }
+
+    @Test public void onlyTheFirstNewActivityCanContinueTheFinishingHost() {
+        TaskActivity host = create(TaskActivity.class, new Intent());
+        resume(host);
+        background(true);
+        host.finish();
+        TaskActivity abandoned = create(TaskActivity.class, editorIntent(host));
+        life.onPostDestroy(abandoned);
+        openEditor(editorIntent(host));
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_WARM), actions);
+    }
+
+    @Test @Config(sdk = 21)
+    public void legacyLinkWithDataRemainsWarmWhenSourceCannotBeVerified() {
+        TaskActivity host = create(TaskActivity.class, new Intent());
+        resume(host);
+        background(false);
+        host.finish();
+        openEditor(editorIntent(host).setData(Uri.parse("example://details")));
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_WARM), actions);
+    }
+
+    @Test public void alreadyFinishingOrDestroyedHostDoesNotSuppressWarmReturn() {
+        TaskActivity host = create(TaskActivity.class, new Intent());
+        resume(host);
+        host.finish();
+        background(false);
+        TaskActivity next = openEditor(editorIntent(host));
+        background(true);
+        next.finish();
+        life.onPostDestroy(next);
+        openEditor(editorIntent(next));
+        assertEquals(Arrays.asList(ActionSourceType.LAUNCH_WARM, ActionSourceType.LAUNCH_WARM), actions);
     }
 
     @Test public void foregroundNavigationAndConfigurationRecreationDoNotProduceLaunch() {

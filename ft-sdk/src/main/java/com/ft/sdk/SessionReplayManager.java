@@ -6,7 +6,11 @@ import static com.ft.sdk.feature.Feature.SESSION_REPLAY_RESOURCES_FEATURE_NAME;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
+
+import androidx.annotation.Nullable;
 
 import com.ft.sdk.api.TrackingConsentProvider;
 import com.ft.sdk.feature.DataConsumerCallback;
@@ -16,6 +20,7 @@ import com.ft.sdk.feature.FeatureEventReceiver;
 import com.ft.sdk.feature.FeatureScope;
 import com.ft.sdk.feature.FeatureSdkCore;
 import com.ft.sdk.garble.threadpool.ThreadPoolFactory;
+import com.ft.sdk.garble.utils.Constants;
 import com.ft.sdk.garble.utils.Utils;
 import com.ft.sdk.sessionreplay.SDKFeature;
 import com.ft.sdk.sessionreplay.SessionInnerLogger;
@@ -31,6 +36,7 @@ import com.ft.sdk.sessionreplay.internal.storage.RawBatchEvent;
 import com.ft.sdk.sessionreplay.internal.storage.RecordWriter;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
 
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -44,6 +50,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 
 
+/**
+ * Controls Session Replay recording and manages local Replay data for this process.
+ * Initialize Replay with {@link FTSdk#initSessionReplayConfig(Object)} before starting recording.
+ */
 public class SessionReplayManager implements FeatureSdkCore {
 
     private static final String TAG = "SessionReplayManager";
@@ -53,15 +63,30 @@ public class SessionReplayManager implements FeatureSdkCore {
     private static final String EVENT_RECEIVER_ALREADY_EXISTS =
             "Feature \"%s\" already has event receiver registered, overwriting it.";
 
+    private static final boolean HAS_EXTERNAL_RECORDER_SWITCH = hasExternalRecorderSwitch();
+
+    private static boolean hasExternalRecorderSwitch() {
+        try {
+            SessionReplayFeature.class.getMethod("setExternalRecorderActive", boolean.class);
+            SessionReplayFeature.class.getMethod("setExternalRecorderActive", String.class, boolean.class);
+            return true;
+        } catch (NoSuchMethodException legacy) {
+            return false;
+        }
+    }
+
     private static class SingletonHolder {
         private static final SessionReplayManager INSTANCE = new SessionReplayManager();
     }
 
+    /** Returns the shared Session Replay manager without starting recording. */
     public static SessionReplayManager get() {
         return SessionReplayManager.SingletonHolder.INSTANCE;
     }
 
     private final Map<String, SDKFeature> features = new ConcurrentHashMap<>();
+    // Legacy Replay removes the original runnable, leaving wrapped retries on the executor.
+    private final Deque<ScheduledThreadPoolExecutor> legacyUploaders = new ArrayDeque<>();
 
     private final TrackingConsentProvider trackingConsentProvider = new TrackingConsentProvider(TrackingConsent.NOT_GRANTED);
 
@@ -69,11 +94,18 @@ public class SessionReplayManager implements FeatureSdkCore {
 
 //    private RecordWriter currentSessionWriter = new NoOpRecordWriter();
 
-    private SessionReplayFeature sessionReplayFeature;
+    // Remember the cache location after shutdown without retaining the recorder.
+    private volatile File replayCacheRoot;
+    // WebView retries can outlive the Replay instance that received the original capture.
+    private volatile long lastReplayClearNs = Long.MIN_VALUE;
+    private volatile SessionReplayFeature sessionReplayFeature;
     private String privacyLevel = "mask";
     private String[] rumLinkKeys = new String[]{};
     private String externalViewId = "";
-    private final Map<String, Boolean> externalResourceIds = new ConcurrentHashMap<>();
+    // Standalone recordings can outlive a native pause. Access under the Replay scope lock.
+    private String externalReplayViewId;
+    private long externalMetadataGeneration;
+    private volatile ConcurrentHashMap<String, Object> externalResourceIds = new ConcurrentHashMap<>();
 
     public void init(Context context) {
         this.context = context;
@@ -137,14 +169,50 @@ public class SessionReplayManager implements FeatureSdkCore {
     }
 
     @Override
-    public void registerFeature(Feature feature) {
+    public synchronized void registerFeature(Feature feature) {
+        String name = feature.getName();
+        if (features.containsKey(name)) {
+            getInternalLogger().w(TAG, "Ignoring duplicate feature registration: " + name);
+            return;
+        }
         SDKFeature scope = new SDKFeature(this, feature, getInternalLogger(), trackingConsentProvider);
-        features.put(feature.getName(), scope);
+        // Initialization looks up its own scope and registers the resource feature reentrantly.
+        features.put(name, scope);
+        try {
+            initializeFeature(scope, feature);
+        } catch (RuntimeException | Error failure) {
+            if (features.get(name) != scope) throw failure;
+            if (feature instanceof SessionReplayFeature) {
+                // The resource uploader may already be running.
+                shutDown();
+            } else {
+                features.remove(name);
+                scope.stop();
+            }
+            throw failure;
+        }
+    }
+
+    @Override
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public boolean supportsReplaySessions() {
+        return SDKFeature.SUPPORTS_REPLAY_SESSIONS;
+    }
+
+    private void initializeFeature(SDKFeature scope, Feature feature) {
         scope.init(context, null);
+        // A callback may have closed or replaced this registration during onInitialize.
+        if (features.get(feature.getName()) != scope) return;
         if (feature instanceof SessionReplayFeature) {
+            if (supportsReplaySessions()) {
+                ((SessionReplayFeature) feature).onResourceDeletion(() -> {
+                    if (sessionReplayFeature == feature) externalResourceIds.clear();
+                });
+            }
             sessionReplayFeature = (SessionReplayFeature) feature;
-            privacyLevel = ((SessionReplayFeature) feature).getPrivacyLevel();
-            rumLinkKeys = ((SessionReplayFeature) feature).getLinkRumKeys();
+            replayCacheRoot = FTApplication.getApplication().getCacheDir();
+            privacyLevel = sessionReplayFeature.getPrivacyLevel();
+            rumLinkKeys = sessionReplayFeature.getLinkRumKeys();
             if (rumLinkKeys.length > 0) {
                 appendSessionReplayRUMLinkKeys(FTTrackInner.getInstance().getSessionReplayRUMLinksKeys(rumLinkKeys));
             }
@@ -215,8 +283,110 @@ public class SessionReplayManager implements FeatureSdkCore {
         }
     }
 
+    /**
+     * Enables native capture for the initialized Replay instance and evaluates sampling for an
+     * already active RUM View if its session has not been evaluated. Capture remains subject to
+     * recorder ownership. The next eligible frame is a full snapshot.
+     */
+    public synchronized void startRecording() {
+        SessionReplayFeature feature = sessionReplayFeature;
+        if (feature != null && supportsReplaySessions()) {
+            feature.manuallyStartRecording();
+            Map<String, Object> page = getCurrentExternalRumContext();
+            if (!page.isEmpty()) {
+                String sessionId = (String) page.get(Constants.KEY_RUM_SESSION_ID);
+                SessionReplayBridge.sendSessionRenewed(sessionId,
+                        FTRUMInnerManager.get().checkSessionWillCollect(sessionId), false);
+            }
+        }
+    }
+
+    /**
+     * Pauses native capture. Standalone recordings and uploads continue.
+     */
+    public synchronized void stopRecording() {
+        SessionReplayFeature feature = sessionReplayFeature;
+        if (feature != null && supportsReplaySessions()) {
+            feature.manuallyStopRecording();
+            boolean externalActive = isExternalRecorderActive(feature);
+            if (!externalActive) externalMetadataGeneration++;
+            SDKFeature scope = features.get(SESSION_REPLAY_FEATURE_NAME);
+            if (scope != null) {
+                synchronized (scope) {
+                    FTRUMInnerManager.get().onReplayStopped(externalActive ? externalReplayViewId : null);
+                }
+            }
+        }
+    }
+
+    private static boolean isExternalRecorderActive(SessionReplayFeature feature) {
+        try {
+            return feature.isExternalRecorderActive();
+        } catch (NoSuchMethodError legacy) {
+            // Older Replay versions only expose the View marker to Core.
+            return true;
+        }
+    }
+
+    /**
+     * Reports the result of {@link SessionReplayManager#clearAllSessionReplayData(ClearDataCallback)}.
+     * Success confirms local cleanup only. Requests already sent may still complete.
+     */
+    public interface ClearDataCallback {
+        /** Called once on the main thread. An empty cache counts as success. */
+        void onComplete(boolean success);
+    }
+
+    @Override
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public long getLastReplayClearNs() {
+        return lastReplayClearNs;
+    }
+
+    /**
+     * Deletes local Replay records, images and error-sampled files asynchronously.
+     * Also available before SDK installation and after shutdown, without starting Replay.
+     * Discards pending local captures made before this call. Recording continues, and
+     * requests already sent are not cancelled.
+     *
+     * @param callback optional completion, false if unavailable or deletion failed
+     */
+    public synchronized void clearAllSessionReplayData(@Nullable ClearDataCallback callback) {
+        long requestedAtNs = System.nanoTime();
+        File root = supportsReplaySessions() ? resolveReplayCacheRoot() : null;
+        if (root == null) {
+            notifyClearResult(callback, false);
+            return;
+        }
+        lastReplayClearNs = requestedAtNs;
+        // The reservation map also identifies images whose encoding began before this clear.
+        externalResourceIds = new ConcurrentHashMap<>();
+        SessionReplayFeature.clearReplayData(sessionReplayFeature, root,
+                () -> notifyClearResult(callback, true), () -> notifyClearResult(callback, false));
+    }
+
+    @Nullable
+    private File resolveReplayCacheRoot() {
+        if (replayCacheRoot != null) return replayCacheRoot;
+        // A previous process may have left files before this one installed the SDK.
+        Context application = FTApplication.getApplication();
+        if (application == null) return null;
+        try {
+            return application.getCacheDir();
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static void notifyClearResult(@Nullable ClearDataCallback callback, boolean success) {
+        if (callback != null) {
+            new Handler(Looper.getMainLooper()).post(() -> callback.onComplete(success));
+        }
+    }
+
     public RecordWriter getCurrentSessionWriter() {
-        return sessionReplayFeature.isRecording() ? sessionReplayFeature.getDataWriter()
+        SessionReplayFeature feature = sessionReplayFeature;
+        return feature != null && feature.isRecording() ? feature.getDataWriter()
                 : new NoOpRecordWriter();
     }
 
@@ -224,7 +394,15 @@ public class SessionReplayManager implements FeatureSdkCore {
      * Returns the current Session Replay and linked RUM context for a framework recorder.
      */
     public Map<String, Object> getCurrentExternalRumContext() {
-        return getFeatureContext(SESSION_REPLAY_FEATURE_NAME);
+        if (sessionReplayFeature == null) return java.util.Collections.emptyMap();
+        Map<String, Object> page = getFeatureContext(SESSION_REPLAY_FEATURE_NAME);
+        Object viewId = page.get(Constants.KEY_RUM_VIEW_ID);
+        if (!Boolean.TRUE.equals(page.get(Constants.KEY_RUM_VIEW_IS_ACTIVE))
+                || !(viewId instanceof String) || ((String) viewId).isEmpty()
+                || SessionReplayBridge.NULL_UUID.equals(viewId)) {
+            return java.util.Collections.emptyMap();
+        }
+        return page;
     }
 
     /**
@@ -244,7 +422,7 @@ public class SessionReplayManager implements FeatureSdkCore {
     /**
      * Writes a framework-generated Session Replay segment using the native storage pipeline.
      */
-    public void writeExternalSegment(String segment, String viewId) {
+    public synchronized void writeExternalSegment(String segment, String viewId) {
         if (Utils.isNullOrEmpty(segment) || Utils.isNullOrEmpty(viewId)) {
             return;
         }
@@ -260,15 +438,20 @@ public class SessionReplayManager implements FeatureSdkCore {
             getInternalLogger().i(TAG, "External SR forceNew:viewId:" + externalViewId);
         }
 
+        long generation = externalMetadataGeneration;
         scope.withWriteContext(forceNew, new DataConsumerCallback(false) {
             @Override
             public void onConsume(com.ft.sdk.api.context.SessionReplayContext context,
                                   com.ft.sdk.storage.EventBatchWriter writer) {
                 byte[] serializedRecord = segment.getBytes(StandardCharsets.UTF_8);
                 RawBatchEvent rawBatchEvent = new RawBatchEvent(serializedRecord, null);
-                synchronized (this) {
-                    if (writer.write(rawBatchEvent, null, EventType.DEFAULT)) {
-                        updateExternalViewMetadata(viewId, true, null);
+                if (scope == getFeature(SESSION_REPLAY_FEATURE_NAME)
+                        && writer.write(rawBatchEvent, null, EventType.DEFAULT)) {
+                    synchronized (SessionReplayManager.this) {
+                        if (generation == externalMetadataGeneration
+                                && scope == getFeature(SESSION_REPLAY_FEATURE_NAME)) {
+                            updateExternalViewMetadata(viewId, true, null);
+                        }
                     }
                 }
             }
@@ -282,7 +465,9 @@ public class SessionReplayManager implements FeatureSdkCore {
         if (rgbaBytes == null || rgbaBytes.length == 0 || width <= 0 || height <= 0) {
             return null;
         }
-        if (getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME) == null) {
+        ConcurrentHashMap<String, Object> reservations = externalResourceIds;
+        FeatureScope owner = getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME);
+        if (owner == null) {
             getInternalLogger().w(TAG, String.format(MISSING_FEATURE_FOR_EVENT_RECEIVER, SESSION_REPLAY_RESOURCES_FEATURE_NAME));
             return null;
         }
@@ -301,10 +486,7 @@ public class SessionReplayManager implements FeatureSdkCore {
                 return null;
             }
 
-            if (externalResourceIds.put(resourceId, Boolean.TRUE) == null) {
-                writeExternalResource(compressedBytes, resourceId);
-            }
-            return resourceId;
+            return saveExternalResource(compressedBytes, resourceId, owner, reservations) ? resourceId : null;
         } catch (Throwable e) {
             getInternalLogger().e(TAG, "Unable to save external Session Replay image resource.", e);
             return null;
@@ -331,8 +513,10 @@ public class SessionReplayManager implements FeatureSdkCore {
     ) {
         Map<String, Object> rejected = new HashMap<>();
         rejected.put("accepted", false);
+        ConcurrentHashMap<String, Object> reservations = externalResourceIds;
+        FeatureScope owner = getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME);
         if (rgbaBytes == null || rgbaBytes.length == 0 || width <= 0 || height <= 0
-                || maxFrameBytes <= 0 || getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME) == null) {
+                || maxFrameBytes <= 0 || owner == null) {
             return rejected;
         }
 
@@ -350,9 +534,7 @@ public class SessionReplayManager implements FeatureSdkCore {
 
             String resourceId = new MD5HashGenerator(getInternalLogger()).generate(compressedBytes);
             if (Utils.isNullOrEmpty(resourceId)) return rejected;
-            if (externalResourceIds.put(resourceId, Boolean.TRUE) == null) {
-                writeExternalResource(compressedBytes, resourceId);
-            }
+            if (!saveExternalResource(compressedBytes, resourceId, owner, reservations)) return rejected;
             Map<String, Object> result = new HashMap<>();
             result.put("accepted", true);
             result.put("resourceId", resourceId);
@@ -368,27 +550,35 @@ public class SessionReplayManager implements FeatureSdkCore {
         }
     }
 
-    private void writeExternalResource(byte[] resourceData, String resourceId) {
-        FeatureScope scope = getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME);
-        if (scope == null) {
-            getInternalLogger().w(TAG, String.format(MISSING_FEATURE_FOR_EVENT_RECEIVER, SESSION_REPLAY_RESOURCES_FEATURE_NAME));
-            return;
+    private synchronized boolean saveExternalResource(byte[] bytes, String resourceId, FeatureScope scope,
+                                                      ConcurrentHashMap<String, Object> reservations) {
+        // Encoding happens outside the lifecycle lock. Never reserve an ID across clear or restart.
+        if (reservations != externalResourceIds || scope != getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME)) {
+            return false;
         }
-
-        scope.withWriteContext(false, new DataConsumerCallback(false) {
-            @Override
-            public void onConsume(com.ft.sdk.api.context.SessionReplayContext context,
-                                  com.ft.sdk.storage.EventBatchWriter writer) {
-                EnrichedResource enrichedResource = new EnrichedResource(resourceData, resourceId);
-                RawBatchEvent rawBatchEvent = new RawBatchEvent(
-                        resourceData,
-                        enrichedResource.asBinaryMetadata(context.getAppId())
-                );
-                synchronized (this) {
-                    writer.write(rawBatchEvent, null, EventType.DEFAULT);
+        Object reservation = new Object();
+        if (reservations.putIfAbsent(resourceId, reservation) != null) return true;
+        try {
+            scope.withWriteContext(false, new DataConsumerCallback(false) {
+                @Override
+                public void onConsume(com.ft.sdk.api.context.SessionReplayContext context,
+                                      com.ft.sdk.storage.EventBatchWriter writer) {
+                    boolean success = false;
+                    try {
+                        EnrichedResource resource = new EnrichedResource(bytes, resourceId);
+                        RawBatchEvent event = new RawBatchEvent(bytes, resource.asBinaryMetadata(context.getAppId()));
+                        success = scope == getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME)
+                                && writer.write(event, null, EventType.DEFAULT);
+                    } finally {
+                        if (!success) reservations.remove(resourceId, reservation);
+                    }
                 }
-            }
-        });
+            });
+            return scope == getFeature(SESSION_REPLAY_RESOURCES_FEATURE_NAME);
+        } catch (RuntimeException | Error failure) {
+            reservations.remove(resourceId, reservation);
+            throw failure;
+        }
     }
 
     private void updateExternalViewMetadata(String viewId, Boolean hasReplay, Long recordsCount) {
@@ -401,6 +591,9 @@ public class SessionReplayManager implements FeatureSdkCore {
                         ? new HashMap<>((Map<String, Object>) existing)
                         : new HashMap<>();
                 if (hasReplay != null) {
+                    if (viewId.equals(context.get(Constants.KEY_RUM_VIEW_ID))) {
+                        externalReplayViewId = hasReplay ? viewId : null;
+                    }
                     viewMetadata.put(SessionReplayRecordCallback.HAS_REPLAY_KEY, hasReplay);
                     viewMetadata.put(SessionReplayRecordCallback.SAMPLED_ON_ERROR,
                             trackingConsentProvider.getConsent() == TrackingConsent.SAMPLED_ON_ERROR_SESSION);
@@ -417,8 +610,9 @@ public class SessionReplayManager implements FeatureSdkCore {
      * Pauses or resumes native view recording for the default external recorder owner.
      */
     public void setExternalRecorderActive(boolean active) {
-        if (sessionReplayFeature != null) {
-            sessionReplayFeature.setExternalRecorderActive(active);
+        SessionReplayFeature feature = sessionReplayFeature;
+        if (feature != null && HAS_EXTERNAL_RECORDER_SWITCH) {
+            feature.setExternalRecorderActive(active);
         }
     }
 
@@ -427,8 +621,9 @@ public class SessionReplayManager implements FeatureSdkCore {
      * Native recording resumes only after every active owner has released ownership.
      */
     public void setExternalRecorderActive(String owner, boolean active) {
-        if (sessionReplayFeature != null) {
-            sessionReplayFeature.setExternalRecorderActive(owner, active);
+        SessionReplayFeature feature = sessionReplayFeature;
+        if (feature != null && HAS_EXTERNAL_RECORDER_SWITCH) {
+            feature.setExternalRecorderActive(owner, active);
         }
     }
 
@@ -463,14 +658,22 @@ public class SessionReplayManager implements FeatureSdkCore {
     }
 
     public com.ft.sdk.sessionreplay.SlotIdWebviewBinder getSlotIdWebviewBinder() {
-        return sessionReplayFeature != null ? sessionReplayFeature.getSlotIdWebviewBinder() : null;
+        SessionReplayFeature feature = sessionReplayFeature;
+        return feature != null ? feature.getSlotIdWebviewBinder() : null;
     }
 
+    @Override
     public String resolvePermanentId(View view) {
+        return resolvePermanentId(view, null);
+    }
+
+    @Override
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public String resolvePermanentId(View view, Map<View, Integer> siblingIndices) {
         if (!isHeatMapEnabled()) {
             return null;
         }
-        return FTViewPermanentIdResolver.resolve(view);
+        return FTViewPermanentIdResolver.resolve(view, siblingIndices);
     }
 
     @Override
@@ -479,8 +682,9 @@ public class SessionReplayManager implements FeatureSdkCore {
     }
 
     public void tryGetFullSnapshotForLinkView() {
-        if (sessionReplayFeature.isRecording()) {
-            sessionReplayFeature.forceFullSnapShotForLinkView();
+        SessionReplayFeature feature = sessionReplayFeature;
+        if (feature != null && feature.isRecording()) {
+            feature.forceFullSnapShotForLinkView();
         }
     }
 
@@ -602,6 +806,7 @@ public class SessionReplayManager implements FeatureSdkCore {
         SDKFeature scope = features.get(featureName);
         if (scope != null) {
             synchronized (scope) {
+                if (scope != features.get(featureName)) return;
                 Map<String, Object> featureContext = getFeatureContext(featureName);
                 updateCallback.onUpdate(featureContext);
 
@@ -666,9 +871,8 @@ public class SessionReplayManager implements FeatureSdkCore {
     }
 
     @Override
-    public ScheduledExecutorService createScheduledExecutorService(String executorContext) {
-        //no use
-        return new ScheduledThreadPoolExecutor(1, new ThreadFactory() {
+    public synchronized ScheduledExecutorService createScheduledExecutorService(String executorContext) {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
                 Thread thread = new Thread(r, "FT-" + executorContext);
@@ -676,6 +880,11 @@ public class SessionReplayManager implements FeatureSdkCore {
                 return thread;
             }
         });
+        if (!supportsReplaySessions() && features.containsKey(executorContext)) {
+            executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+            legacyUploaders.add(executor);
+        }
+        return executor;
     }
 
     @Override
@@ -689,12 +898,38 @@ public class SessionReplayManager implements FeatureSdkCore {
     }
 
 
+    /** @deprecated Retained for callers using the original package-private entry point. */
+    @Deprecated
     void stop() {
+        shutDown();
+    }
+
+    /**
+     * Stops Replay without shutting down RUM or deleting stored data. Requests already
+     * sent may finish. Call FTSdk.initSessionReplayConfig to start a new instance.
+     */
+    public synchronized void shutDown() {
+        while (!legacyUploaders.isEmpty()) legacyUploaders.removeFirst().shutdown();
         for (SDKFeature value : features.values()) {
             value.stop();
         }
+        SDKFeature replay = features.get(SESSION_REPLAY_FEATURE_NAME);
         features.clear();
+        if (replay != null) {
+            synchronized (replay) {
+                externalReplayViewId = null;
+                FTRUMInnerManager.get().onReplayStopped(null);
+            }
+        }
         sessionReplayFeature = null;
+        trackingConsentProvider.setConsent(TrackingConsent.NOT_GRANTED);
+        rumLinkKeys = new String[0];
+        privacyLevel = "mask";
+        tagLinkMap.clear();
+        synchronized (fieldLinkMap) {
+            fieldLinkMap.clear();
+            fieldLinkOrder.clear();
+        }
         externalViewId = "";
         externalResourceIds.clear();
     }

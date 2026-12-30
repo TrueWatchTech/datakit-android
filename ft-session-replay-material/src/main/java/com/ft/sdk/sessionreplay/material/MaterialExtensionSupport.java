@@ -6,6 +6,7 @@ import com.ft.sdk.sessionreplay.ExtensionSupport;
 import com.ft.sdk.sessionreplay.MapperTypeWrapper;
 import com.ft.sdk.sessionreplay.material.internal.CardWireframeMapper;
 import com.ft.sdk.sessionreplay.material.internal.ChipWireframeMapper;
+import com.ft.sdk.sessionreplay.material.internal.FloatingActionButtonWireframeMapper;
 import com.ft.sdk.sessionreplay.material.internal.MaterialDrawableToColorMapper;
 import com.ft.sdk.sessionreplay.material.internal.MaterialOptionSelectorDetector;
 import com.ft.sdk.sessionreplay.material.internal.SliderWireframeMapper;
@@ -20,7 +21,9 @@ import com.ft.sdk.sessionreplay.utils.DrawableToColorMapper;
 import com.ft.sdk.sessionreplay.utils.DrawableToColorMapperFactory;
 import com.ft.sdk.sessionreplay.utils.ViewBoundsResolver;
 import com.ft.sdk.sessionreplay.utils.ViewIdentifierResolver;
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.android.material.slider.Slider;
 import com.google.android.material.tabs.TabLayout;
 
@@ -29,6 +32,14 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * Adds Session Replay support for Material components such as chips, sliders and buttons.
+ * Call {@code config.addExtensionSupport(new MaterialExtensionSupport())} on the
+ * {@code FTSessionReplayConfig} before initializing Replay.
+ *
+ * <p>Chip backgrounds are recorded even when image privacy is {@code MASK_ALL}.
+ * Chip labels follow the configured text privacy policy.</p>
+ */
 public class MaterialExtensionSupport implements ExtensionSupport {
 
     private final ViewIdentifierResolver viewIdentifierResolver = DefaultViewIdentifierResolver.get();
@@ -69,12 +80,25 @@ public class MaterialExtensionSupport implements ExtensionSupport {
                 viewBoundsResolver,
                 drawableToColorMapper
         );
+        // Keep the built-in ButtonMapper's background and icon handling, without its fallback border.
+        TextViewMapper<MaterialButton> materialButtonMapper = new TextViewMapper<>(
+                viewIdentifierResolver,
+                colorStringFormatter,
+                viewBoundsResolver,
+                DrawableToColorMapperFactory.getDefault()
+        );
+
+        FloatingActionButtonWireframeMapper fabMapper = new FloatingActionButtonWireframeMapper(
+                viewIdentifierResolver, colorStringFormatter, viewBoundsResolver
+        );
 
         return new ArrayList<>(Arrays.asList(
                 new MapperTypeWrapper<>(Slider.class, sliderWireframeMapper),
                 new MapperTypeWrapper<>(TabLayout.TabView.class, tabWireframeMapper),
                 new MapperTypeWrapper<>(CardView.class, cardWireframeMapper),
-                new MapperTypeWrapper<>(Chip.class, chipWireframeMapper)
+                new MapperTypeWrapper<>(Chip.class, chipWireframeMapper),
+                new MapperTypeWrapper<>(MaterialButton.class, materialButtonMapper),
+                new MapperTypeWrapper<>(FloatingActionButton.class, fabMapper::map)
         )
         );
     }

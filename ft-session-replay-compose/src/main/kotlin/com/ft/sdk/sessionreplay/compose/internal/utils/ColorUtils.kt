@@ -18,7 +18,9 @@ internal class ColorUtils(
     internal fun parseColorSafe(color: String): Int? {
         return try {
             @Suppress("UnsafeThirdPartyFunctionCall") // handling IllegalArgumentException
-            Color.parseColor(color)
+            // Replay stores #RRGGBBAA. Android parses eight digits as #AARRGGBB.
+            val parsed = Color.parseColor(color)
+            if (color.length == 9 && color[0] == '#') Integer.rotateRight(parsed, 8) else parsed
         } catch (e: IllegalArgumentException) {
             logger.w("ColorUtils", COLOR_PARSE_ERROR.format(Locale.US, color), e)
             null

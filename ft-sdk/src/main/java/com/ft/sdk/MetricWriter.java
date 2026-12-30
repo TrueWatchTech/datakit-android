@@ -41,10 +41,11 @@ final class MetricWriter implements Runnable {
         return lastAutomaticTime;
     }
 
-    synchronized void offer(MetricPoint point, boolean automaticTime) {
+    synchronized boolean offer(MetricPoint point, boolean automaticTime) {
+        if (closed) return false;
         if (pending.size() >= PENDING_LIMIT) {
             LogUtils.wOnce(TAG, "Metric queue full, point dropped");
-            return;
+            return false;
         }
         if (automaticTime) point.time = nextTime(point.time);
         pending.add(point);
@@ -52,6 +53,7 @@ final class MetricWriter implements Runnable {
             DataProcessThreadPool.get().execute(this);
             scheduled = true;
         }
+        return true;
     }
 
     synchronized boolean flushAfterPendingWrites() {
@@ -64,8 +66,22 @@ final class MetricWriter implements Runnable {
         synchronized (storageLock) {
             closed = true;
         }
+        List<MetricPoint> cancelled = new ArrayList<>();
         synchronized (this) {
+            for (MetricPoint point : pending) {
+                if (point.issueCompletion != null) cancelled.add(point);
+            }
             pending.clear();
+        }
+        for (MetricPoint point : cancelled) completeIssue(point);
+    }
+
+    private static void completeIssue(MetricPoint point) {
+        if (point.issueCompletion == null) return;
+        try {
+            point.issueCompletion.onComplete();
+        } catch (RuntimeException ignored) {
+            LogUtils.wOnce(TAG, "Failed to notify issue completion");
         }
     }
 
@@ -100,16 +116,16 @@ final class MetricWriter implements Runnable {
                     return;
                 }
             }
-            for (MetricPoint point : batch) {
-                if (closed) return;
-                try {
-                    SyncData record = point.toRecord(helper);
-                    if (record != null) records.add(record);
-                } catch (Exception ignored) {
-                    LogUtils.wOnce(TAG, "Invalid modified metric, point dropped");
-                }
-            }
             try {
+                for (MetricPoint point : batch) {
+                    if (closed) return;
+                    try {
+                        SyncData record = point.toRecord(helper);
+                        if (record != null) records.add(record);
+                    } catch (Exception ignored) {
+                        LogUtils.wOnce(TAG, "Invalid modified metric, point dropped");
+                    }
+                }
                 synchronized (storageLock) {
                     if (closed) return;
                     if (!records.isEmpty()) persist(records, batch.get(0).issueKey);
@@ -121,6 +137,10 @@ final class MetricWriter implements Runnable {
                 }
             } catch (Exception ignored) {
                 LogUtils.wOnce(TAG, "Failed to store or schedule metrics");
+            } finally {
+                // Issue batches contain exactly one point. Signal after persistence and its
+                // deduplication checkpoint, including when filtering or cache policy drops it.
+                if (!batch.isEmpty()) completeIssue(batch.get(0));
             }
             batch.clear();
             records.clear();
@@ -140,26 +160,21 @@ final class MetricWriter implements Runnable {
         }
         FTDataStore store = FTDataStoreManager.get();
         FTDBCachePolicy policy = FTDBCachePolicy.get();
+        int available;
         if (policy.isLimitWithCacheSize()) {
-            if (policy.isReachCacheLimit()) {
-                if (policy.getCacheDiscard() == CacheDiscard.DISCARD) {
-                    LogUtils.wOnce(TAG, "Cache size limit reached, metrics dropped");
-                    return;
-                }
-                store.deleteOldestData(DataType.METRIC, records.size());
-            }
+            available = policy.prepareMetricBatch(store, records.size());
         } else {
             // Uploads can only lower this estimate. Avoid scanning every file for every point.
             if (cacheUpperBound + records.size() > CACHE_LIMIT) {
                 cacheUpperBound = store.queryTotalCount(DataType.METRIC);
             }
-            int available = Math.max(0, CACHE_LIMIT - cacheUpperBound);
-            if (available < records.size()) {
-                LogUtils.wOnce(TAG, "Metric cache full, excess points dropped");
-                if (available == 0) return;
-                records = records.subList(0, available);
-            }
-            cacheUpperBound += records.size();
+            available = Math.max(0, CACHE_LIMIT - cacheUpperBound);
+            cacheUpperBound += Math.min(available, records.size());
+        }
+        if (available < records.size()) {
+            LogUtils.wOnce(TAG, "Metric cache full, excess points dropped");
+            if (available == 0) return;
+            records = records.subList(0, available);
         }
         if (!store.insertFtOptList(records, false)) {
             LogUtils.wOnce(TAG, "Metric cache write failed");

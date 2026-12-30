@@ -1,6 +1,7 @@
 package com.ft.sdk.sessionreplay;
 
 import androidx.annotation.FloatRange;
+import androidx.annotation.NonNull;
 
 import com.ft.sdk.sessionreplay.internal.NoOpExtensionSupport;
 import com.ft.sdk.sessionreplay.recorder.OptionSelectorDetector;
@@ -30,9 +31,12 @@ public class FTSessionReplayConfig {
     private boolean percentageSamplingRateSet;
     private boolean percentageErrorSamplingRateSet;
     private boolean delayInit;
+    private boolean startRecordingImmediately = true;
+    private SessionReplayTrackingConsent trackingConsent = SessionReplayTrackingConsent.GRANTED;
     private String[] rumLinkKeys = new String[]{};
     private boolean fineGrainedMaskingSet = false;
     private boolean dynamicOptimizationEnabled = true;
+    private boolean dynamicOptimizationConfigured;
     private boolean externalRecorderMode = false;
     private SessionReplayInternalCallback internalCallback = new NoSessionReplayInternalCallback();
 
@@ -323,6 +327,35 @@ public class FTSessionReplayConfig {
     }
 
     /**
+     * Sets whether eligible native recording starts automatically. The default is true.
+     * When false, call {@code SessionReplayManager.get().startRecording()} after initialization.
+     * Standalone recordings and uploads continue.
+     *
+     * @param startRecordingImmediately whether native recording starts automatically
+     * @return the current configuration instance
+     */
+    public FTSessionReplayConfig setStartRecordingImmediately(boolean startRecordingImmediately) {
+        this.startRecordingImmediately = startRecordingImmediately;
+        return this;
+    }
+
+    /** Internal initial storage consent. Defaults to GRANTED and is read once per Replay instance. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public FTSessionReplayConfig setTrackingConsent(@NonNull SessionReplayTrackingConsent consent) {
+        if (consent == null) throw new IllegalArgumentException("Tracking consent is required");
+        trackingConsent = consent;
+        return this;
+    }
+
+    SessionReplayTrackingConsent initialTrackingConsent() {
+        return trackingConsent;
+    }
+
+    boolean isStartRecordingImmediately() {
+        return startRecordingImmediately;
+    }
+
+    /**
      * Returns the regular Session Replay sampling rate.
      * @deprecated Use getSessionReplaySamplingRate(), in percent.
      */
@@ -376,15 +409,21 @@ public class FTSessionReplayConfig {
     }
 
     /**
-     * Stores the dynamic optimization preference. The current native draw listener uses the same
-     * snapshot sampling setting for either value.
+     * Explicitly enables or disables asynchronous native draw scheduling. When enabled, the
+     * first capture is posted to the main queue and later draws share the next 64 ms deadline.
+     * Leaving this unset preserves legacy scheduling and the historical preference getter.
      *
      * @param dynamicOptimizationEnabled value returned by {@link #isDynamicOptimizationEnabled()}
      * @return the current configuration instance
      */
     public FTSessionReplayConfig setDynamicOptimizationEnabled(boolean dynamicOptimizationEnabled) {
+        dynamicOptimizationConfigured = true;
         this.dynamicOptimizationEnabled = dynamicOptimizationEnabled;
         return this;
+    }
+
+    boolean useFixedDrawDeadline() {
+        return dynamicOptimizationConfigured && dynamicOptimizationEnabled;
     }
 
     /**

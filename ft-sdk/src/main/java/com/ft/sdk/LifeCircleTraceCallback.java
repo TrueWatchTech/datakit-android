@@ -2,6 +2,9 @@ package com.ft.sdk;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,13 +49,21 @@ class LifeCircleTraceCallback {
     private PendingHotStart pendingHotStart;
 
     private static final class PendingHotStart {
-        final Activity activity;
+        Activity activity;
         final long startTime = Utils.getCurrentNanoTime();
         final long startClock = System.nanoTime();
         boolean interrupted;
+        FirstDrawDoneListener drawListener;
 
         PendingHotStart(Activity activity) {
             this.activity = activity;
+        }
+
+        void cancelDraw() {
+            if (drawListener != null) {
+                drawListener.cancel();
+                drawListener = null;
+            }
         }
     }
 
@@ -64,6 +75,8 @@ class LifeCircleTraceCallback {
     private final Map<Context, Boolean> warmCandidateActivities = new IdentityHashMap<>();
     private final Map<Activity, FirstDrawDoneListener> warmDrawListeners = new IdentityHashMap<>();
     private boolean backgroundSinceResume;
+    private LaunchActivityState backgroundSource;
+    private LaunchActivityState resultTarget;
     private boolean warmInterruptedByBackground;
     private long warmStartClockTimeNano;
     private long warmStartTimeNano;
@@ -99,8 +112,9 @@ class LifeCircleTraceCallback {
         }
         mCreateMap.clear();
         launchActivities.clear();
+        clearBackgroundReturn();
         clearWarmStart();
-        pendingHotStart = null;
+        clearHotStart();
     }
 
     void onForegroundRestored(java.util.List<Activity> startedActivities,
@@ -130,8 +144,8 @@ class LifeCircleTraceCallback {
         }
         mInited = true;
         alreadySleep = false;
-        backgroundSinceResume = false;
-        pendingHotStart = null;
+        clearBackgroundReturn();
+        clearHotStart();
     }
 
     /**
@@ -146,12 +160,22 @@ class LifeCircleTraceCallback {
         if (activity != null) {
             clearStaleWarmStartForExistingActivity(activity);
         }
-        if (!alreadySleep || !mInited || !FTAppStartCounter.get().hasCompletedFirstDraw()
-                || warmStartClockTimeNano != 0) {
-            pendingHotStart = null;
-        } else if (pendingHotStart == null || !pendingHotStart.interrupted
-                || pendingHotStart.activity != activity) {
-            // A second Start after an interruption can resume the same unfinished launch.
+        PendingHotStart hot = pendingHotStart;
+        if (hot != null && warmStartClockTimeNano == 0) {
+            // A return interrupted by the background can only resume on its original Activity.
+            if (hot.interrupted && hot.activity == activity) return;
+            // PostResume consumed the return and Pause cancelled the undrawn page's listener.
+            // Keep the original clocks when the next page takes over in the same foreground task.
+            if (!hot.interrupted && !backgroundSinceResume && hot.drawListener == null
+                    && hot.activity != null && activity != null && sameTask(hot.activity, activity)) {
+                hot.activity = activity;
+                return;
+            }
+        }
+        clearHotStart();
+        if (resultTarget != null && (activity == null || launchActivities.get(activity) == resultTarget)) return;
+        if (alreadySleep && mInited && FTAppStartCounter.get().hasCompletedFirstDraw()
+                && warmStartClockTimeNano == 0) {
             pendingHotStart = new PendingHotStart(activity);
         }
     }
@@ -177,8 +201,59 @@ class LifeCircleTraceCallback {
     }
 
     private void recordLaunchActivity(Context context, long now, long time) {
-        launchActivities.put(context, new LaunchActivityState(now, time));
+        LaunchActivityState state = new LaunchActivityState(now, time);
+        launchActivities.put(context, state);
+        if (backgroundSource != null) {
+            // Only the first creation after Stop can take over from the previous Activity.
+            if (warmStartClockTimeNano == 0 && context instanceof Activity
+                    && continuesInAppNavigation((Activity) context)) {
+                resultTarget = state;
+            }
+            backgroundSource = null;
+        }
         maybeStartWarm(context);
+    }
+
+    private static boolean sameTask(Activity source, Activity target) {
+        try {
+            int task = source.getTaskId();
+            return task >= 0 && task == target.getTaskId();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    // A result callback can open an editor and finish the stopped caller before it resumes.
+    // Lifecycle callbacks don't expose the result itself, so require a same-task, in-app handoff.
+    private boolean continuesInAppNavigation(Activity target) {
+        Activity source = FTActivityManager.get().curentActivity();
+        if (source == null || launchActivities.get(source) != backgroundSource
+                || !source.isFinishing() || source.isDestroyed()) return false;
+        try {
+            Intent intent = target.getIntent();
+            if (intent == null || (intent.getFlags() & (Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)) != 0
+                    || Intent.ACTION_MAIN.equals(intent.getAction())
+                    || Intent.ACTION_VIEW.equals(intent.getAction())) return false;
+            if (!sameTask(source, target)) return false;
+            if (Build.VERSION.SDK_INT < 22) {
+                // API 21 has no getReferrer(). Limit this case to a plain local component.
+                return intent.getComponent() != null && intent.getAction() == null && intent.getData() == null
+                        && source.getPackageName().equals(intent.getComponent().getPackageName());
+            }
+            Uri referrer = target.getReferrer();
+            return referrer != null && "android-app".equals(referrer.getScheme())
+                    && source.getPackageName().equals(referrer.getAuthority());
+        } catch (RuntimeException ignored) {
+            // Unavailable task information or unreadable Intent extras must not hide a launch.
+            return false;
+        }
+    }
+
+    private void clearBackgroundReturn() {
+        backgroundSinceResume = false;
+        backgroundSource = null;
+        resultTarget = null;
     }
 
     private void maybeStartWarm(Context context) {
@@ -186,7 +261,7 @@ class LifeCircleTraceCallback {
         if (!backgroundSinceResume || !FTAppStartCounter.get().hasCompletedFirstDraw()) return;
         clearStaleWarmStartForExistingActivity(context);
         LaunchActivityState state = launchActivities.get(context);
-        if (state == null || state.resumed) return;
+        if (state == null || state.resumed || state == resultTarget) return;
         warmCandidateActivities.put(context, Boolean.TRUE);
         if (warmStartClockTimeNano == 0) {
             warmStartClockTimeNano = state.createdNanoTime;
@@ -199,7 +274,7 @@ class LifeCircleTraceCallback {
         // Expire stale candidates so a later Activity can be classified independently.
         // If the first draw completes the active candidate after 60 seconds, report its full
         // duration. The Studio viewer keeps the raw event. Only the analytics dashboard
-        // filters out warm starts longer than 60 seconds.
+        // filters out launches longer than 60 seconds.
         if (warmStartClockTimeNano > 0
                 && System.nanoTime() - warmStartClockTimeNano > WARM_START_CANDIDATE_TIMEOUT_NS) {
             clearWarmStart();
@@ -260,22 +335,15 @@ class LifeCircleTraceCallback {
      * @param activity
      */
     public void onPostResume(Activity activity) {
-        FTRUMConfigManager manager = FTRUMConfigManager.get();
-        FTRUMConfig config = manager.getConfig();
-
         maybeStartWarm(activity);
         registerFirstFrame(activity);
+        // Legacy callbacks can retry here after super.onResume(). Do not keep an
+        // unregistered start for a later, unrelated resume.
+        if (pendingHotStart != null && pendingHotStart.drawListener == null) clearHotStart();
 
         // Already sleeping
         if (alreadySleep) {
             if (mInited) {
-                PendingHotStart hot = pendingHotStart;
-                if (hot != null && (hot.activity == null || hot.activity == activity)
-                        && warmStartClockTimeNano == 0
-                        && config.isRumEnable() && config.isEnableTraceUserAction()) {
-                    FTAppStartCounter.get().hotStart(System.nanoTime() - hot.startClock,
-                            hot.startTime, hot.interrupted);
-                }
                 FTSdk.updateRemoteConfig();
             }
             alreadySleep = false;
@@ -286,15 +354,19 @@ class LifeCircleTraceCallback {
         }
         LaunchActivityState state = launchActivities.get(activity);
         if (state != null) state.resumed = true;
-        backgroundSinceResume = false;
-        pendingHotStart = null;
+        clearBackgroundReturn();
     }
 
     void registerFirstFrame(Activity activity) {
         expireWarmStartIfNeeded();
         clearStaleWarmStartForExistingActivity(activity);
         if (warmStartClockTimeNano > 0) {
+            clearHotStart();
             registerWarmFirstFrame(activity);
+            return;
+        }
+        if (pendingHotStart != null) {
+            registerHotFirstFrame(activity, pendingHotStart);
             return;
         }
         FTAppStartCounter.get().checkFirstFrameStart(activity, new Runnable() {
@@ -310,6 +382,34 @@ class LifeCircleTraceCallback {
             }
         });
 
+    }
+
+    private void registerHotFirstFrame(Activity activity, PendingHotStart hot) {
+        if (hot.activity != null && hot.activity != activity) {
+            clearHotStart();
+            return;
+        }
+        if (hot.drawListener != null) return;
+        FTRUMConfig config = FTRUMConfigManager.get().getConfig();
+        if (!config.isRumEnable() || !config.isEnableTraceUserAction()) return;
+        View root = activity.findViewById(android.R.id.content);
+        if (root == null) return;
+        hot.activity = activity;
+        hot.drawListener = FirstDrawDoneListener.registerForNextDrawCancellable(root, () -> {
+            // A draw already queued on the main thread can outlive its launch.
+            if (pendingHotStart != hot || hot.activity != activity) return;
+            long duration = System.nanoTime() - hot.startClock;
+            clearHotStart();
+            FTRUMConfig current = FTRUMConfigManager.get().getConfig();
+            if (current.isRumEnable() && current.isEnableTraceUserAction()) {
+                FTAppStartCounter.get().hotStart(duration, hot.startTime, hot.interrupted);
+            }
+        });
+    }
+
+    private void clearHotStart() {
+        if (pendingHotStart != null) pendingHotStart.cancelDraw();
+        pendingHotStart = null;
     }
 
     private void registerWarmFirstFrame(Activity activity) {
@@ -332,6 +432,9 @@ class LifeCircleTraceCallback {
 
     void cancelFirstFrame(Activity activity) {
         FTAppStartCounter.get().cancelFirstFrame(activity);
+        if (pendingHotStart != null && pendingHotStart.activity == activity) {
+            pendingHotStart.cancelDraw();
+        }
         FirstDrawDoneListener listener = warmDrawListeners.remove(activity);
         if (listener != null) listener.cancel();
     }
@@ -355,7 +458,15 @@ class LifeCircleTraceCallback {
      */
     public void onEnterBackground() {
         backgroundSinceResume = true;
-        if (pendingHotStart != null) pendingHotStart.interrupted = true;
+        resultTarget = null;
+        Activity current = FTActivityManager.get().curentActivity();
+        LaunchActivityState state = launchActivities.get(current);
+        backgroundSource = current != null && state != null && state.resumed
+                && !current.isFinishing() && !current.isChangingConfigurations() ? state : null;
+        if (pendingHotStart != null) {
+            pendingHotStart.interrupted = true;
+            pendingHotStart.cancelDraw();
+        }
         if (warmStartClockTimeNano > 0) {
             if (warmCandidateActivities.isEmpty()) {
                 clearWarmStart();
@@ -376,7 +487,7 @@ class LifeCircleTraceCallback {
      * @param context
      */
     public void onPostDestroy(Context context) {
-        if (pendingHotStart != null && pendingHotStart.activity == context) pendingHotStart = null;
+        if (pendingHotStart != null && pendingHotStart.activity == context) clearHotStart();
         if (context instanceof Activity) {
             cancelFirstFrame((Activity) context);
         }

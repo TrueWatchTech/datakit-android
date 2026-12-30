@@ -1,8 +1,10 @@
 package com.ft.sdk.sessionreplay.internal.recorder;
 
 import android.view.ViewGroup;
+
 import androidx.appcompat.widget.AppCompatSpinner;
 
+import com.ft.sdk.sessionreplay.internal.utils.InvocationUtils;
 import com.ft.sdk.sessionreplay.recorder.OptionSelectorDetector;
 
 import java.util.HashSet;
@@ -10,6 +12,8 @@ import java.util.Set;
 
 public class DefaultOptionSelectorDetector implements OptionSelectorDetector {
 
+    private static final Class<?> APPCOMPAT_SPINNER =
+            InvocationUtils.resolveOptionalClass(() -> AppCompatSpinner.class);
     private static final String DROP_DOWN_LIST_CLASS_NAME = "android.widget.DropDownListView";
     private static final String APPCOMPAT_DROP_DOWN_LIST_CLASS_NAME = "androidx.appcompat.widget.DropDownListView";
     private static final String MATERIAL_TIME_PICKER_CLASS_NAME = "com.google.android.material.timepicker.TimePickerView";
@@ -30,9 +34,7 @@ public class DefaultOptionSelectorDetector implements OptionSelectorDetector {
             viewClassName = "";
         }
 
-        boolean isAppCompatSpinner = AppCompatSpinner.class.isAssignableFrom(view.getClass());
-
         return OPTION_SELECTORS_CLASS_NAMES_SET.contains(viewClassName) ||
-                isAppCompatSpinner;
+                (APPCOMPAT_SPINNER != null && APPCOMPAT_SPINNER.isInstance(view));
     }
 }

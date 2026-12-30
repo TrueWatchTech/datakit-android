@@ -70,13 +70,7 @@ public class FTClassAdapter extends ClassVisitor {
                           boolean verboseLog, List<String> additionalWebviews, boolean instrumentHttpURLConnection) {
         super(api, cv);
         this.instrumentHttpURLConnection = instrumentHttpURLConnection;
-        // Convert dot notation to slash notation for ignorePackages
-        this.ignorePackages = new ArrayList<>();
-        if (ignorePackages != null) {
-            for (String packageName : ignorePackages) {
-                this.ignorePackages.add(packageName.replace(".", "/"));
-            }
-        }
+        this.ignorePackages = normalizePackages(ignorePackages);
         this.verboseLog = verboseLog;
 
         // Add additional WebViews to the static knownWebviews list
@@ -146,7 +140,7 @@ public class FTClassAdapter extends ClassVisitor {
         if (needSkip) {
             Logger.debug("ignoreAOP-> class:" + className + ",super:" + superName + ", method:" + name + desc);
             return mv;
-        } else if (isIgnorePackage(className)) {
+        } else if (isIgnorePackage(className, ignorePackages)) {
             Logger.debug("isIgnorePackage-> class:" + className + ",super:" + superName + ", method:" + name + desc);
             return mv;
         } else {
@@ -170,6 +164,14 @@ public class FTClassAdapter extends ClassVisitor {
                 : tracked;
     }
 
+    static List<String> normalizePackages(List<String> packages) {
+        List<String> normalized = new ArrayList<>();
+        if (packages != null) {
+            for (String name : packages) normalized.add(name.replace('.', '/'));
+        }
+        return normalized;
+    }
+
     /**
      * Check if the class should be ignored based on ignorePackages patterns.
      * Supports Ant-style wildcard patterns:
@@ -179,7 +181,7 @@ public class FTClassAdapter extends ClassVisitor {
      * @param className the class name to check (using slash notation)
      * @return true if the class should be ignored
      */
-    private boolean isIgnorePackage(String className) {
+    static boolean isIgnorePackage(String className, List<String> ignorePackages) {
         for (String pattern : ignorePackages) {
             if (pattern.contains("*")) {
                 String regex = escapeRegexAndConvertWildcard(pattern);
@@ -201,7 +203,7 @@ public class FTClassAdapter extends ClassVisitor {
      * @param pattern the Ant-style pattern
      * @return the regex pattern
      */
-    private String escapeRegexAndConvertWildcard(String pattern) {
+    private static String escapeRegexAndConvertWildcard(String pattern) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < pattern.length(); i++) {
             char c = pattern.charAt(i);
@@ -227,7 +229,7 @@ public class FTClassAdapter extends ClassVisitor {
      * @param c the character to check
      * @return true if the character is a regex meta character
      */
-    private boolean isRegexMetaChar(char c) {
+    private static boolean isRegexMetaChar(char c) {
         return ".^$+?()[]{}|\\".indexOf(c) >= 0;
     }
 

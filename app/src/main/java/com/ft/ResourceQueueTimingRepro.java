@@ -74,13 +74,13 @@ final class ResourceQueueTimingRepro implements Closeable {
             server = new LoopbackHttpServer(queueHoldMillis);
             server.start();
         } catch (Exception e) {
-            complete(listener, "复现场景启动失败：\n" + stackMessage(e), true);
+            complete(listener, "Could not start the test.\n" + stackMessage(e), true);
             return;
         }
 
         listener.onProgress(String.format(
                 Locale.US,
-                "本地 HTTP 服务已启动，第一条请求将占用 Dispatcher %d 秒。",
+                "Local HTTP server started. The first request will hold the Dispatcher slot for %d s.",
                 queueHoldSeconds
         ));
 
@@ -130,33 +130,33 @@ final class ResourceQueueTimingRepro implements Closeable {
         secondCall = client.newCall(secondRequest);
         ResourceBean sharedResourceBean = beanObserver.get(resourceId);
         if (sharedResourceBean == null) {
-            complete(listener, "复现场景启动失败：创建 Call 后未找到 ResourceBean。", true);
+            complete(listener, "Could not start the test. No ResourceBean was found after creating the calls.", true);
             return;
         }
 
-        listener.onProgress("准备连续 enqueue 两条 method、URL、body 完全相同的请求。");
-        listener.onProgress("两条请求的内部 resourceId 相同，第二条会在 OkHttp Dispatcher 中排队。");
+        listener.onProgress("Queuing two requests with the same method, URL and body.");
+        listener.onProgress("Both requests share a resourceId. The second request will wait in the OkHttp Dispatcher queue.");
 
         firstCall.enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                complete(listener, "第一条请求失败：\n" + stackMessage(e), true);
+                complete(listener, "The first request failed.\n" + stackMessage(e), true);
             }
 
             @Override
             public void onResponse(Call call, Response response) {
                 try (Response ignored = response) {
                     consumeBody(response);
-                    listener.onProgress("第一条慢响应读取完成，等待 SDK 自然移除共享 ResourceBean。");
+                    listener.onProgress("Finished reading the first response. Waiting for the SDK to remove the shared ResourceBean.");
                     if (!waitUntilResourceRemoved(beanObserver, resourceId, sharedResourceBean)) {
                         complete(
                                 listener,
-                                "未在限定时间内观察到 SDK 移除第一条 ResourceBean，无法继续确定性复现。",
+                                "Timed out waiting for the SDK to remove the first ResourceBean. The test cannot continue reliably.",
                                 true
                         );
                     }
                 } catch (Exception e) {
-                    complete(listener, "读取第一条响应失败：\n" + stackMessage(e), true);
+                    complete(listener, "Could not read the first response.\n" + stackMessage(e), true);
                 }
             }
         });
@@ -164,7 +164,7 @@ final class ResourceQueueTimingRepro implements Closeable {
         secondCall.enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                complete(listener, "第二条请求失败：\n" + stackMessage(e), true);
+                complete(listener, "The second request failed.\n" + stackMessage(e), true);
             }
 
             @Override
@@ -177,7 +177,7 @@ final class ResourceQueueTimingRepro implements Closeable {
                         bean = beanObserver.get(resourceId);
                     }
                     if (bean == null) {
-                        complete(listener, "第二条请求完成，但未观察到对应 ResourceBean。", true);
+                        complete(listener, "The second request completed, but no matching ResourceBean was found.", true);
                         return;
                     }
                     complete(
@@ -192,7 +192,7 @@ final class ResourceQueueTimingRepro implements Closeable {
                             false
                     );
                 } catch (Exception e) {
-                    complete(listener, "读取第二条响应失败：\n" + stackMessage(e), true);
+                    complete(listener, "Could not read the second response.\n" + stackMessage(e), true);
                 }
             }
         });
@@ -267,51 +267,52 @@ final class ResourceQueueTimingRepro implements Closeable {
                 && timestampNearCompletion;
 
         StringBuilder result = new StringBuilder();
-        result.append(reproduced ? "结论：已复现\n\n" : "结论：本次未满足全部复现条件\n\n");
-        result.append("场景\n");
+        result.append(reproduced ? "Issue reproduced\n\n" : "Some reproduction criteria were not met\n\n");
+        result.append("Test setup\n");
         result.append("• Dispatcher maxRequests/maxRequestsPerHost = 1\n");
-        result.append("• 两条 POST 的 method、URL、body、Content-Type 相同\n");
-        result.append("• 第一条真实响应占用队列 ")
+        result.append("• Both POST requests use the same URL, body and Content-Type.\n");
+        result.append("• The first response holds the Dispatcher slot for ")
                 .append(formatMillis(queueHoldMillis))
                 .append("\n\n");
 
-        result.append("第二条请求观测值\n");
-        result.append("• Call 总时长：").append(formatNanos(measuredDuration)).append("\n");
-        result.append("• 首个网络阶段开始偏移：")
+        result.append("Second request timing\n");
+        result.append("• Total call duration = ").append(formatNanos(measuredDuration)).append("\n");
+        result.append("• Time to first network phase = ")
                 .append(formatOptionalNanos(firstNetworkOffset))
                 .append("\n");
-        result.append("• DNS start：")
+        result.append("• DNS start = ")
                 .append(formatOptionalNanos(secondBean.resourceDNSStart))
                 .append("\n");
-        result.append("• Connect start：")
+        result.append("• Connect start = ")
                 .append(formatOptionalNanos(secondBean.resourceTCPStart))
                 .append("\n");
-        result.append("• First byte start：")
+        result.append("• First byte start = ")
                 .append(formatOptionalNanos(secondBean.resourceFirstByteStart))
                 .append("\n");
-        result.append("• Download start：")
+        result.append("• Download start = ")
                 .append(formatOptionalNanos(secondBean.resourceDownloadTimeStart))
                 .append("\n");
-        result.append("• 推算 Unknown：").append(formatNanos(estimatedUnknown)).append("\n\n");
+        result.append("• Estimated Unknown duration = ").append(formatNanos(estimatedUnknown)).append("\n\n");
 
-        result.append("ResourceBean 观测值\n");
-        result.append("• 两条 Call 最初共享同一 resourceId：是\n");
-        result.append("• 第一条结束后 ResourceBean 被重建：")
-                .append(beanWasRecreated ? "是" : "否")
+        result.append("ResourceBean observations\n");
+        result.append("• Both calls initially shared the same resourceId.\n");
+        result.append("• ResourceBean recreated after the first call = ")
+                .append(beanWasRecreated ? "yes" : "no")
                 .append("\n");
-        result.append("• data_ns（ResourceBean.startTime）距第二条完成：")
+        result.append("• Time from data_ns (ResourceBean.startTime) to completion = ")
                 .append(formatNanos(beanTimestampAge))
                 .append("\n");
-        result.append("• ResourceBean.startTime 距 callStart：")
+        result.append("• ResourceBean.startTime offset from callStart = ")
                 .append(formatNanos(beanCreatedAfterCallStart))
                 .append("\n");
-        result.append("• resourceId：").append(resourceId).append("\n\n");
+        result.append("• resourceId = ").append(resourceId).append("\n\n");
 
-        result.append("解释\n");
-        result.append("第二条 Call 的计时从 enqueue/callStart 开始，因此包含 Dispatcher 排队；")
-                .append("但它开始执行时，共享 Bean 已被第一条请求移除，FTResourceInterceptor ")
-                .append("在收到响应后重新创建 Bean，所以 data_ns 接近完成时间，")
-                .append("而排队时间落入 Unknown。反射只读取 Bean，没有改动 SDK 状态。");
+        result.append("How to interpret the result\n");
+        result.append("Timing starts when the second call enters the queue (callStart), ")
+                .append("so the duration includes time in the Dispatcher queue. ")
+                .append("If the SDK removes the shared ResourceBean before the second call runs, ")
+                .append("FTResourceInterceptor recreates it when the response arrives. This puts data_ns near completion ")
+                .append("and attributes queue time to Unknown. Reflection only reads the bean and leaves SDK state unchanged.");
         return result.toString();
     }
 
@@ -375,12 +376,12 @@ final class ResourceQueueTimingRepro implements Closeable {
     }
 
     private static String formatOptionalNanos(long nanoseconds) {
-        return nanoseconds < 0 ? "未记录" : formatNanos(nanoseconds);
+        return nanoseconds < 0 ? "Not recorded" : formatNanos(nanoseconds);
     }
 
     private static String formatNanos(long nanoseconds) {
         if (nanoseconds < 0) {
-            return "未记录";
+            return "Not recorded";
         }
         return String.format(Locale.US, "%.3f s", nanoseconds / 1_000_000_000d);
     }

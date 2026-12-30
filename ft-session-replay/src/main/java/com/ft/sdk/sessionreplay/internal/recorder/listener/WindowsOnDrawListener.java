@@ -68,7 +68,17 @@ public class WindowsOnDrawListener implements ViewTreeObserver.OnDrawListener {
     @MainThread
     @Override
     public void onDraw() {
-        debouncer.debounce(snapshotRunnable);
+        if (!weakReferencedDecorViews.isEmpty()) debouncer.debounce(snapshotRunnable);
+    }
+
+    /** A listener can be shared by several windows. Only cancel once its last root leaves. */
+    @UiThread
+    public void detach(View root) {
+        for (int i = weakReferencedDecorViews.size() - 1; i >= 0; i--) {
+            View view = weakReferencedDecorViews.get(i).get();
+            if (view == null || view == root) weakReferencedDecorViews.remove(i);
+        }
+        if (weakReferencedDecorViews.isEmpty()) debouncer.cancel();
     }
 
     private final Runnable snapshotRunnable = new Runnable() {

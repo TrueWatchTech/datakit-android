@@ -1,6 +1,7 @@
 package com.ft.launchfixture;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -31,6 +32,16 @@ public class LaunchActivity extends Activity {
             observer.addOnPreDrawListener(drawGate);
         }
         observer.addOnDrawListener(firstDraw);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // A reused Activity can hold its first return frame without recreating the window.
+        if (firstDrawObserved && intent.getBooleanExtra("gate_first_frame", false)) {
+            firstDrawObserved = false;
+            getWindow().getDecorView().getViewTreeObserver().addOnPreDrawListener(drawGate);
+        }
     }
 
     @Override

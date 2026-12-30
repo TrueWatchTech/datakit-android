@@ -12,9 +12,18 @@ import com.ft.sdk.garble.utils.Constants;
 import com.ft.sdk.garble.utils.LogUtils;
 import com.ft.sdk.garble.utils.Utils;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.net.HttpURLConnection;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * Fetches and caches remote SDK settings for the configured RUM application.
+ * Use {@link FetchResult} to adjust a changed configuration before the SDK applies it
+ * and to receive the result of a remote update.
+ */
 public class FTRemoteConfigManager {
 
     private static final String TAG = Constants.LOG_TAG_PREFIX + "RemoteConfigManager";
@@ -24,6 +33,8 @@ public class FTRemoteConfigManager {
     private long lastUpdateTime;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private RemoteConfigBean mRemoteConfig;
+    // Custom metrics can be written immediately after install, without a feature config.
+    private volatile Float metricsSamplingRate;
     private final FetchResult mFetchResult;
 
     public FTRemoteConfigManager(int remoteConfigMiniUpdateInterval, FTRemoteConfigManager.FetchResult result) {
@@ -60,10 +71,15 @@ public class FTRemoteConfigManager {
         String configString = sp.getString(Constants.FT_REMOTE_CONFIG, null);
         if (configString != null) {
             mRemoteConfig = RemoteConfigBean.buildFromConfigJson(configString);
+            metricsSamplingRate = mRemoteConfig.getMetricsSamplingRate();
             LogUtils.d(TAG, "local config:" + mRemoteConfig);
         }
         lastUpdateTime = sp.getLong(Constants.FT_REMOTE_CONFIG_FETCH_TIME, 0);
 
+    }
+
+    Float getMetricsSamplingRate() {
+        return metricsSamplingRate;
     }
 
     private void saveRemoteConfigToLocCache(String jsonString) {
@@ -222,7 +238,8 @@ public class FTRemoteConfigManager {
 
     void updateRemoteConfig(int remoteConfigMiniUpdateInterval, FetchResult result) {
         if (!running.get()) {
-            if (Utils.isNullOrEmpty(appId)) {
+            final String requestAppId = appId;
+            if (Utils.isNullOrEmpty(requestAppId)) {
                 notifyFetchResult(result, false);
                 return;
             }
@@ -237,7 +254,7 @@ public class FTRemoteConfigManager {
                                     .addHeadParam(Constants.SYNC_DATA_CONTENT_TYPE_HEADER,
                                             Constants.SYNC_DATA_CONTENT_TYPE_VALUE)
                                     .setModel(Constants.URL_ENV_VARIABLE)
-                                    .addParam(Constants.KEY_RUM_APP_ID, appId)
+                                    .addParam(Constants.KEY_RUM_APP_ID, requestAppId)
                                     .setMethod(RequestMethod.GET).executeSync();
 
                             boolean requestResult = false;
@@ -250,7 +267,7 @@ public class FTRemoteConfigManager {
                                         requestResult = true;
                                         notifyFetchResult(result, true);
                                     } else {
-                                        String saveJson = json.replaceAll("R\\.[^.]+\\.", "");
+                                        String saveJson = normalizeRemoteKeys(json, requestAppId);
                                         LogUtils.d(TAG, "remote config:" + saveJson);
                                         RemoteConfigBean configBean = RemoteConfigBean.buildFromConfigJson(saveJson, md5);
                                         LogUtils.d(TAG, "RemoteConfigBean config:" + configBean);
@@ -291,6 +308,24 @@ public class FTRemoteConfigManager {
                 LogUtils.w(TAG, "Remote config update skipped, need to wait " + timeFormat);
             }
         }
+    }
+
+    // DataWay scopes content keys as R.<appId>.<field>. Values and nested data belong
+    // to the caller and can contain the same text. Keep the original response for MD5.
+    private static String normalizeRemoteKeys(String json, String appId) throws JSONException {
+        String prefix = "R." + appId + ".";
+        if (!json.contains(prefix)) return json;
+        JSONObject response = new JSONObject(json);
+        JSONObject content = response.optJSONObject("content");
+        JSONArray keys = content == null ? null : content.names();
+        if (keys == null) return json;
+        for (int i = 0; i < keys.length(); i++) {
+            String key = keys.getString(i);
+            if (key.startsWith(prefix)) {
+                content.put(key.substring(prefix.length()), content.remove(key));
+            }
+        }
+        return response.toString();
     }
 
     /**
@@ -366,6 +401,8 @@ public class FTRemoteConfigManager {
     }
 
     private void notifyHotUpdate(RemoteConfigBean bean) {
+        Float rate = bean.getMetricsSamplingRate();
+        if (rate != null) metricsSamplingRate = rate;
         SyncTaskManager.get().hotUpdate(bean);
         if (bean.getCompressIntakeRequests() != null) {
             FTHttpConfigManager.get().setCompressIntakeRequests(bean.getCompressIntakeRequests());

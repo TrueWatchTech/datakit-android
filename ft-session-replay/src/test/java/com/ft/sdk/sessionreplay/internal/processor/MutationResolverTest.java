@@ -1,6 +1,7 @@
 package com.ft.sdk.sessionreplay.internal.processor;
 
 import com.ft.sdk.sessionreplay.SlotIdWebviewBinder;
+import com.ft.sdk.sessionreplay.model.ImageWireframe;
 import com.ft.sdk.sessionreplay.model.MobileMutationData;
 import com.ft.sdk.sessionreplay.model.ShapeStyle;
 import com.ft.sdk.sessionreplay.model.ShapeWireframe;
@@ -12,11 +13,14 @@ import com.ft.sdk.sessionreplay.model.WireframeUpdateMutation;
 import com.ft.sdk.sessionreplay.model.WebviewWireframe;
 import com.ft.sdk.sessionreplay.model.WebviewWireframeUpdate;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 
 import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
@@ -26,6 +30,67 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class MutationResolverTest {
+
+    @Test
+    public void resolveMutations_shouldUpdateOnlyRecoloredImagesAndSupportSwitchingBack() {
+        MutationResolver resolver = new MutationResolver(new TestLogger(), null);
+        ImageWireframe blue = image(13L, "blue");
+        ImageWireframe translucentBlue = image(15L, "blue-alpha");
+        ImageWireframe teal = image(13L, "teal");
+        ImageWireframe translucentTeal = image(15L, "teal-alpha");
+        List<Wireframe> before = Arrays.asList(blue, image(14L, "teal"), translucentBlue);
+        List<Wireframe> after = Arrays.asList(teal, image(14L, "teal"), translucentTeal);
+
+        MobileMutationData change = resolver.resolveMutations(before, after);
+        assertNotNull(change);
+        assertTrue(change.adds.isEmpty());
+        assertTrue(change.removes.isEmpty());
+        JsonArray updates = change.toJson().getAsJsonObject().getAsJsonArray("updates");
+        assertEquals(2, updates.size());
+        assertImageResourceUpdate(updates.get(0).getAsJsonObject(), 13L, "teal");
+        assertImageResourceUpdate(updates.get(1).getAsJsonObject(), 15L, "teal-alpha");
+
+        MobileMutationData restore = resolver.resolveMutations(after, before);
+        assertNotNull(restore);
+        assertImageResourceUpdate(restore.updates.get(0).toJson().getAsJsonObject(), 13L, "blue");
+        assertImageResourceUpdate(restore.updates.get(1).toJson().getAsJsonObject(), 15L, "blue-alpha");
+    }
+
+    @Test
+    public void resolveUpdateMutation_shouldTrackEmptyImagesAndOmitUnchangedResourceFields() {
+        MutationResolver resolver = new MutationResolver(new TestLogger(), null);
+        ImageWireframe loaded = image(13L, "teal");
+        ImageWireframe empty = image(13L, null);
+        JsonObject cleared = resolver.resolveUpdateMutation(loaded, empty).toJson().getAsJsonObject();
+        assertTrue(cleared.has("isEmpty"));
+        assertTrue(cleared.get("isEmpty").getAsBoolean());
+        assertFalse(cleared.has("resourceId"));
+        JsonObject restored = resolver.resolveUpdateMutation(empty, loaded).toJson().getAsJsonObject();
+        assertFalse(restored.get("isEmpty").getAsBoolean());
+        assertEquals("teal", restored.get("resourceId").getAsString());
+        assertEquals("webp", restored.get("mimeType").getAsString());
+
+        ImageWireframe moved = new ImageWireframe(13L, 100L, 298L, 38L, 38L, null,
+                null, null, null, "teal", "webp", false);
+        JsonObject position = resolver.resolveUpdateMutation(loaded, moved).toJson().getAsJsonObject();
+        assertEquals(100L, position.get("x").getAsLong());
+        assertFalse(position.has("resourceId"));
+        assertFalse(position.has("mimeType"));
+        assertFalse(position.has("isEmpty"));
+    }
+
+    private static ImageWireframe image(long id, String resourceId) {
+        return new ImageWireframe(id, 85L, 298L, 38L, 38L, null, null, null, null,
+                resourceId, resourceId == null ? null : "webp", resourceId == null);
+    }
+
+    private static void assertImageResourceUpdate(JsonObject update, long id, String resourceId) {
+        assertEquals(id, update.get("id").getAsLong());
+        assertEquals("image", update.get("type").getAsString());
+        assertTrue(update.has("resourceId"));
+        assertEquals(resourceId, update.get("resourceId").getAsString());
+        assertEquals(3, update.entrySet().size());
+    }
 
     @Test
     public void resolveMutations_shouldReturnNullWhenSnapshotsAreEqual() {

@@ -59,6 +59,8 @@ public class FTSdk {
      * if changed please also change the corresponding values in the plugin
      */
     public static final String AGENT_VERSION = BuildConfig.FT_SDK_VERSION;// Current SDK version
+    // Serialize changes to shared workers without blocking get() on worker shutdown.
+    private static final Object LIFECYCLE_LOCK = new Object();
     private static volatile FTSdk mFtSdk;
     private final FTSDKConfig mFtSDKConfig;
     private volatile boolean initialized;
@@ -83,7 +85,14 @@ public class FTSdk {
      *
      * @param ftSDKConfig base SDK configuration
      */
-    public static synchronized void install(@NonNull FTSDKConfig ftSDKConfig) {
+    public static void install(@NonNull FTSDKConfig ftSDKConfig) {
+        synchronized (LIFECYCLE_LOCK) {
+            installLocked(ftSDKConfig);
+        }
+    }
+
+    // Keep get() synchronized with installation, including configuration callbacks.
+    private static synchronized void installLocked(FTSDKConfig ftSDKConfig) {
         long sdkStartTimeNs = System.nanoTime();
         try {
             if (ftSDKConfig == null) {
@@ -122,7 +131,7 @@ public class FTSdk {
      * Safe to call from any thread, including before {@link #install(FTSDKConfig)}.
      * This check does not wait for installation or require RUM, logging, trace or a network connection.
      *
-     * @return true after a successful installation and until {@link #shutDown()}
+     * @return true after a successful installation and until {@link #shutDown()} begins teardown
      */
     public static boolean isInitialized() {
         FTSdk sdk = mFtSdk;
@@ -152,6 +161,22 @@ public class FTSdk {
      * To resume collection, install the SDK again and initialize the required features.
      */
     public static void shutDown() {
+        synchronized (LIFECYCLE_LOCK) {
+            FTSdk sdk = mFtSdk;
+            if (sdk != null) sdk.initialized = false;
+            try {
+                releaseWorkers();
+                if (sdk != null && sdk.mRemoteConfigManager != null) {
+                    sdk.mRemoteConfigManager.close();
+                }
+            } finally {
+                if (mFtSdk == sdk) mFtSdk = null;
+            }
+        }
+        LogUtils.w(TAG, "FT SDK has been shut down");
+    }
+
+    private static void releaseWorkers() {
         FTMetrics.getInstance().release();
         FTAutoTrack.stopLifecycle();
         FTVisitorIdManager.get().stop();
@@ -177,13 +202,6 @@ public class FTSdk {
         FTDBManager.release();
         FTDataStoreManager.release();
         SessionReplayBridge.stop();
-        if (mFtSdk != null) {
-            if (mFtSdk.mRemoteConfigManager != null) {
-                mFtSdk.mRemoteConfigManager.close();
-            }
-            mFtSdk = null;
-        }
-        LogUtils.w(TAG, "FT SDK has been shut down");
     }
 
     /**
@@ -194,11 +212,17 @@ public class FTSdk {
         FTDataStoreManager.get().delete();
     }
 
-    /** Select optional RUM tags for subsequent metrics. Metrics also work without RUM. */
+    /** Snapshots local custom metric defaults. A remote rate takes priority over the local rate. */
     public static void initMetricsWithConfig(@NonNull FTMetricsConfig config) {
         if (config != null && checkInstallState()) {
             FTMetrics.getInstance().configure(config);
         }
+    }
+
+    static Float getRemoteMetricsSamplingRate() {
+        FTSdk sdk = mFtSdk;
+        FTRemoteConfigManager remote = sdk == null ? null : sdk.mRemoteConfigManager;
+        return remote == null ? null : remote.getMetricsSamplingRate();
     }
 
     /**
@@ -285,7 +309,7 @@ public class FTSdk {
                 }
             }
             FTRUMConfigManager.get().initWithConfig(config);
-            FTURLConnectionResourceReporter.activate();
+            FTURLConnectionResourceReporter.activate(config);
             LogUtils.d(TAG, "initRUMWithConfig complete:" + config);
 
         } catch (Exception e) {

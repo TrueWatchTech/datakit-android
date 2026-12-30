@@ -43,7 +43,7 @@ public class DefaultOnDrawListenerProducer implements OnDrawListenerProducer {
                 decorViews,
                 recordedDataQueueHandler,
                 snapshotProducer,
-                null,
+                new Debouncer(dynamicOptimizationEnabled),
                 null,
                 sdkCore.getInternalLogger(),
                 MethodCallSamplingRate.LOW.getRate(),

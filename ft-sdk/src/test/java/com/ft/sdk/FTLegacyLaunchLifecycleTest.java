@@ -149,6 +149,7 @@ public class FTLegacyLaunchLifecycleTest {
         LifeCircleTraceCallback life = Whitebox.getInternalState(callbacks, "mAppRestartCallback");
         Whitebox.setInternalState(life, "alreadySleep", true);
         controller.restart().start().resume();
+        controller.get().findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         Assert.assertEquals(java.util.Arrays.asList(ActionSourceType.LAUNCH_COLD, ActionSourceType.LAUNCH_HOT), actions);
     }
@@ -181,6 +182,7 @@ public class FTLegacyLaunchLifecycleTest {
         LifeCircleTraceCallback life = Whitebox.getInternalState(callbacks, "mAppRestartCallback");
         Whitebox.setInternalState(life, "alreadySleep", true);
         controller.restart().start().resume();
+        controller.get().findViewById(android.R.id.content).getViewTreeObserver().dispatchOnDraw();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         Assert.assertEquals(java.util.Arrays.asList(ActionSourceType.LAUNCH_COLD,
                 ActionSourceType.LAUNCH_WARM, ActionSourceType.LAUNCH_HOT), actions);

@@ -18,19 +18,30 @@ import java.util.Locale;
  */
 public class FTTraceHandler extends FTTraceInterceptor.TraceRUMLinkable {
     private static final String TAG = Constants.LOG_TAG_PREFIX + "FTTraceHandler";
+    /** Trace ID header for Zipkin B3 multi-header propagation. */
     public static final String ZIPKIN_TRACE_ID = "X-B3-TraceId";
+    /** Span ID header for Zipkin B3 multi-header propagation. */
     public static final String ZIPKIN_SPAN_ID = "X-B3-SpanId";
+    /** Sampling decision header for Zipkin B3 multi-header propagation. */
     public static final String ZIPKIN_SAMPLED = "X-B3-Sampled";
+    /** Zipkin B3 header carrying the trace ID, span ID and sampling decision together. */
     public static final String ZIPKIN_B3_HEADER = "b3";
+    /** W3C Trace Context header carrying the version, trace ID, parent ID and trace flags. */
     public static final String W3C_TRACEPARENT_KEY = "traceparent";
+    /** Jaeger header carrying the trace ID, span ID, parent span ID and flags. */
     public static final String JAEGER_KEY = "uber-trace-id";
+    /** Header for SkyWalking v3 cross-process trace propagation. */
     public static final String SKYWALKING_V3_SW_8 = "sw8";
 //    public static final String SKYWALKING_V3_SW_6 = "sw6";
 
+    /** Datadog header carrying the trace ID. */
     public static final String DD_TRACE_TRACE_ID_KEY = "x-datadog-trace-id";
 
+    /** Datadog header identifying the parent span of the downstream request. */
     public static final String DD_TRACE_PARENT_SPAN_ID_KEY = "x-datadog-parent-id";
+    /** Datadog header carrying the sampling priority for the trace. */
     public static final String DD_TRACE_SAMPLING_PRIORITY_KEY = "x-datadog-sampling-priority";
+    /** Datadog header identifying {@code rum} as the origin of the trace. */
     public static final String DD_TRACE_ORIGIN_KEY = "x-datadog-origin";
     /**
      * Whether sampling is possible

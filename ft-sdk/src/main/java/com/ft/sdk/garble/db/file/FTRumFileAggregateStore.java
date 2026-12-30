@@ -99,6 +99,14 @@ public class FTRumFileAggregateStore {
         }
     }
 
+    private static void markViewClosed(JSONObject json) throws JSONException {
+        // Only the first close invalidates the active summary's upload time.
+        if (json.optInt(FTSQL.RUM_COLUMN_IS_CLOSE) == 0) {
+            json.put(FTSQL.RUM_DATA_UPLOAD_TIME, 0L);
+        }
+        json.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
+    }
+
     public void closeView(final String viewId, final long loadTime, final long timeSpent, final String attr) {
         if (viewId == null) return;
         try {
@@ -107,7 +115,7 @@ public class FTRumFileAggregateStore {
                 public Void run() throws Exception {
                     JSONObject json = readJson(getViewFile(viewId));
                     if (json == null) return null;
-                    json.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
+                    markViewClosed(json);
                     json.put(FTSQL.RUM_COLUMN_VIEW_TIME_SPENT, timeSpent);
                     json.put(FTSQL.RUM_COLUMN_VIEW_LOAD_TIME, loadTime);
                     json.put(FTSQL.RUM_COLUMN_EXTRA_ATTR, attr);
@@ -197,7 +205,7 @@ public class FTRumFileAggregateStore {
                                 json.optInt(FTSQL.RUM_COLUMN_ERROR_COUNT) + 1);
                     }
                     if (closeView && json.optInt(FTSQL.RUM_COLUMN_IS_CLOSE) == 0) {
-                        json.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
+                        markViewClosed(json);
                         json.put(FTSQL.RUM_COLUMN_VIEW_TIME_SPENT,
                                 Math.max(json.optLong(FTSQL.RUM_COLUMN_VIEW_TIME_SPENT),
                                         Math.max(0, viewTimeSpentNs)));
@@ -219,11 +227,15 @@ public class FTRumFileAggregateStore {
     }
 
     public void updateViewUploadTime(String viewId, long dateTime) {
-        updateViewDateTimeByColumn(viewId, FTSQL.RUM_DATA_UPLOAD_TIME, dateTime);
+        updateViewDateTimeByColumn(viewId, FTSQL.RUM_DATA_UPLOAD_TIME, dateTime, false);
+    }
+
+    void updateActiveViewUploadTime(String viewId, long dateTime) {
+        updateViewDateTimeByColumn(viewId, FTSQL.RUM_DATA_UPLOAD_TIME, dateTime, true);
     }
 
     public void updateViewUpdateTime(String viewId, long dateTime) {
-        updateViewDateTimeByColumn(viewId, FTSQL.RUM_DATA_UPDATE_TIME, dateTime);
+        updateViewDateTimeByColumn(viewId, FTSQL.RUM_DATA_UPDATE_TIME, dateTime, false);
     }
 
     public void updateActionExtraAttr(final String actionId, final String attr) {
@@ -374,7 +386,7 @@ public class FTRumFileAggregateStore {
                     long now = System.currentTimeMillis();
                     ArrayList<ViewRecord> viewRecords = readViewRecords();
                     for (ViewRecord record : viewRecords) {
-                        record.json.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
+                        markViewClosed(record.json);
                         record.json.put(FTSQL.RUM_COLUMN_PENDING_RESOURCE, 0);
                         record.json.put(FTSQL.RUM_DATA_UPDATE_TIME, now);
                         writeJson(record.file, record.json);
@@ -448,14 +460,15 @@ public class FTRumFileAggregateStore {
         }
     }
 
-    private void updateViewDateTimeByColumn(final String viewId, final String columnName, final long dateTime) {
+    private void updateViewDateTimeByColumn(final String viewId, final String columnName, final long dateTime,
+                                            final boolean activeOnly) {
         if (viewId == null) return;
         try {
             lock.withLock(new FTFileLock.LockedOperation<Void>() {
                 @Override
                 public Void run() throws Exception {
                     JSONObject json = readJson(getViewFile(viewId));
-                    if (json == null) return null;
+                    if (json == null || (activeOnly && json.optInt(FTSQL.RUM_COLUMN_IS_CLOSE) != 0)) return null;
                     json.put(columnName, dateTime);
                     json.put(FTSQL.RUM_VIEW_UPDATE_TIME, json.optLong(FTSQL.RUM_VIEW_UPDATE_TIME) + 1);
                     writeJson(getViewFile(viewId), json);

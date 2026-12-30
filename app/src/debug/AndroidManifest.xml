@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application>
+        <!-- Allows adb to open a deterministic control scene in debug builds. -->
+        <activity android:name=".replay.ReplayGalleryActivity" android:exported="true" />
         <activity
             android:name=".LaunchChannelActivity"
             android:exported="false"
@@ -50,7 +52,7 @@
 
         <provider
             android:name=".BackgroundLaunchProvider"
-            android:authorities="com.ft.background-launch"
+            android:authorities="${applicationId}.background-launch"
             android:exported="true" />
 
         <service

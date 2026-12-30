@@ -55,6 +55,7 @@ public class RecorderWindowCallback implements Window.Callback {
 
     private final float pixelsDensity;
     private final List<MobileRecord> pointerInteractions = new LinkedList<>();
+    private long gestureStartedAtNs;
     private long lastOnMoveUpdateTimeInNs = 0L;
     private long lastPerformedFlushTimeInNs = System.nanoTime();
     private final WindowInspector windowInspector;
@@ -104,18 +105,18 @@ public class RecorderWindowCallback implements Window.Callback {
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (recordingEnabled && event != null) {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                Point touchLocation = new Point((int) event.getX(), (int) event.getY());
+                gestureStartedAtNs = System.nanoTime();
+                pointerInteractions.clear();
+                // Touch override bounds are registered in screen coordinates.
+                Point touchLocation = new Point(
+                        (int) MotionEventUtils.getPointerAbsoluteX(event, 0),
+                        (int) MotionEventUtils.getPointerAbsoluteY(event, 0));
                 shouldRecordMotion = touchPrivacyManager.shouldRecordTouch(touchLocation);
             }
 
             if (shouldRecordMotion) {
-                // Copy the event and delegate it to the gesture detector for analysis
-                MotionEvent copy = MotionEvent.obtain(event);
-                try {
-                    handleEvent(copy);
-                } finally {
-                    copy.recycle();
-                }
+                // Read synchronously before forwarding. Only immutable pointer values are queued.
+                handleEvent(event);
             }
         } else if (recordingEnabled) {
             internalLogger.e(TAG, MOTION_EVENT_WAS_NULL_ERROR_MESSAGE);
@@ -185,7 +186,7 @@ public class RecorderWindowCallback implements Window.Callback {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 // Reset the flush time to avoid flush in the next event
-                lastPerformedFlushTimeInNs = System.nanoTime();
+                lastPerformedFlushTimeInNs = gestureStartedAtNs;
                 updatePosition(event, PointerEventType.DOWN, event.getActionIndex());
                 // Reset the on move update time to take into account the first move event
                 lastOnMoveUpdateTimeInNs = 0;
@@ -250,7 +251,7 @@ public class RecorderWindowCallback implements Window.Callback {
         }
 
         TouchEventRecordedDataQueueItem item = recordedDataQueueHandler.addTouchEventItem(
-                new ArrayList<>(pointerInteractions)
+                new ArrayList<>(pointerInteractions), gestureStartedAtNs
         );
         if (item != null && item.isReady()) {
             //System.out.println("[FT-SDK] tryToConsumeItems from callback");

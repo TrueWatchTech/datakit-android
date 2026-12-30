@@ -25,6 +25,7 @@ import com.ft.sdk.garble.db.FTDBManager;
 import com.ft.sdk.garble.db.FTDataStoreManager;
 import com.ft.sdk.garble.db.file.FTFileDataStore;
 import com.ft.sdk.garble.utils.LogUtils;
+import com.ft.sdk.garble.utils.Utils;
 import com.ft.test.utils.LineProtocolData;
 import com.google.mockwebserver.MockResponse;
 import com.google.mockwebserver.MockWebServer;
@@ -122,6 +123,12 @@ public class FTMetricsDeviceTest {
                         .setEnableTrackAppUIBlock(true, 60000).setRumMetrics(groups)));
     }
 
+    private void bindAt(String id, long sinceMs) {
+        FTSdk.bindRumUserData(id);
+        Utils.getSharedPreferences(FTApplication.getApplication()).edit()
+                .putLong("ft.user.bound_since_ms", sinceMs).apply();
+    }
+
     // Synthetic collector inputs exercise the SDK's real event, sampling, queue and upload paths.
     private void exerciseCollectors(String app, int rate, int errorRate) {
         FTRUMInnerManager inner = FTRUMInnerManager.get();
@@ -131,7 +138,9 @@ public class FTMetricsDeviceTest {
         if (rate == 0 && errorRate == 100) assertEquals(CollectType.COLLECT_BY_ERROR_SAMPLE, decision);
         long t = (System.currentTimeMillis() / 1000 - 90) * 1_000_000_000L;
         long step = 12_000_000_000L;
-        FTSdk.bindRumUserData("fixture_user");
+        // All six points, including the historical ANR, belong to an established binding.
+        bindAt("fixture_user", TimeUnit.NANOSECONDS.toMillis(t) - 1);
+        long anrTime = System.currentTimeMillis() * 1_000_000L;
         try {
             FTAutoTrack.putRUMLaunchPerformance(true, 850_000_000L, t);
             FTAutoTrack.putRUMLaunchPerformance(false, 120_000_000L, t + step);
@@ -145,38 +154,37 @@ public class FTMetricsDeviceTest {
                 inner.addAutomaticIssue("fixture", "native", t + 3 * step, FTIssueCategory.CRASH,
                         ErrorType.NATIVE.toString(), AppState.RUN, historical, "main", null, null);
             }
-            inner.enrichHistoricalAnrFields("fixture", t + 4 * step, AppState.RUN,
+            inner.enrichHistoricalAnrFields("fixture", anrTime, AppState.RUN,
                     new HashMap<>(), new HashMap<>());
         } finally {
             FTSdk.unbindRumUserData();
         }
-        await(() -> queued() >= 8, "expected eight automatic points for " + app);
+        await(() -> queued() >= 6, "expected six automatic points for " + app);
         String body = metricBody();
-        assertEquals(body, 8, body.split("\n").length);
+        assertEquals(body, 6, body.split("\n").length);
         int launches = 0;
         for (String line : body.split("\n")) {
             assertTrue(line, line.startsWith("rum_metrics,") && line.contains("app_id=" + app)
                     && line.contains("platform=android") && line.contains("env=local")
                     && line.contains("service=android_rum_metrics_check"));
-            boolean active = line.contains(" launch=1i ");
-            if (active) launches++;
-            assertEquals(line, active, line.contains("device_uuid=fixture_device"));
-            assertEquals(line, active, line.contains("userid=fixture_user"));
+            if (line.contains(" launch=1i,")) launches++;
+            assertTrue(line, line.contains("device_uuid=fixture_device"));
+            assertTrue(line, line.contains("userid=fixture_user"));
             assertFalse(line, line.contains("session_id=") || line.contains("os_version="));
         }
         assertEquals(2, launches);
-        assertTrue(body, body.contains(" launch_cold=850000000i " + t));
-        assertTrue(body, body.contains(" launch_hot=120000000i " + (t + step)));
+        assertTrue(body, body.contains(" launch=1i,launch_cold=850000000i " + t));
+        assertTrue(body, body.contains(" launch=1i,launch_hot=120000000i " + (t + step)));
         assertTrue(body, body.contains("loading_time=320000000i"));
         assertTrue(body, body.contains(" long_task=1i " + (t + 2 * step)));
         assertTrue(body, body.contains(" crash=1i " + (t + 3 * step)));
-        assertTrue(body, body.contains(" anr=1i " + (t + 4 * step)));
+        assertTrue(body, body.contains(" anr=1i " + anrTime));
         if (decision == CollectType.NOT_COLLECT) {
             assertEquals(0, FTDataStoreManager.get().queryTotalCount(DataType.RUM_APP));
             assertEquals(0, FTDataStoreManager.get().queryTotalCount(DataType.RUM_APP_ERROR_SAMPLED));
         }
         android.util.Log.i("RumMetricCheck", app + " " + decision + " start_ns=" + t
-                + " points=8 launch=2 crash=1 anr=1 long_task=1 users=1 devices=1");
+                + " points=6 launch=2 crash=1 anr=1 long_task=1 users=1 devices=1");
     }
 
     @Test
@@ -264,7 +272,40 @@ public class FTMetricsDeviceTest {
         assertEquals(body, 2, body.split("\n").length);
         assertTrue(body, body.contains("fps_avg=58.6,fps_mini=42.0 "));
         assertTrue(body, body.contains(",os=") && body.contains(",os_version="));
-        assertFalse(body, body.contains("loading_time=") || body.contains("device_uuid="));
+        assertTrue(body, body.contains("device_uuid=fixture_device"));
+        assertFalse(body, body.contains("loading_time=") || body.contains("userid="));
+    }
+
+    @Test
+    public void vitalAndStabilityKeepBoundUsersWithoutDeviceAccess() throws Exception {
+        setupRum(localEndpoint(), "identity", 0, 0, true, RumMetricType.VITAL, RumMetricType.STABILITY);
+        FTSdk.setEnableAccessAndroidID(false);
+        long time = System.currentTimeMillis() * 1_000_000L;
+        FTSdk.bindRumUserData("first");
+        try {
+            FTAutoTrack.putRUMLaunchPerformance(true, 42L, time);
+            ViewBean page = new ViewBean();
+            page.setTags(FTRUMConfigManager.get().getRUMPublicDynamicTags());
+            page.setStartTime(time + 1);
+            page.setLoadTime(12L);
+            FTSdk.bindRumUserData("second");
+            FTMetrics.rum().closePage(page);
+            FTMetrics.rum().longTask(time + 2);
+        } finally {
+            FTSdk.unbindRumUserData();
+        }
+        FTMetrics.rum().issue(FTIssueCategory.ANR, time + 3);
+        await(() -> queued() >= 4, "missing automatic points");
+        String body = metricBody();
+        assertEquals(body, 4, body.split("\n").length);
+        assertFalse(body, body.contains("device_uuid=") || body.contains(" launch="));
+        assertTrue(body, body.contains(" launch_cold=42i ") && body.contains(" loading_time=12i "));
+        assertTrue(body, body.contains(" long_task=1i ") && body.contains(" anr=1i "));
+        for (String line : body.split("\n")) {
+            LineProtocolData point = new LineProtocolData(line);
+            if (line.contains(" anr=")) assertNull(point.getTag("userid"));
+            else assertEquals(line, line.contains(" long_task=") ? "second" : "first", point.getTag("userid"));
+        }
     }
 
     @Test
@@ -310,7 +351,8 @@ public class FTMetricsDeviceTest {
     @Test
     public void realActivityAndMainThreadDispatchAreMeasuredWithoutRumDetails() throws Exception {
         Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 29);
-        install(FTSDKConfig.builder(localEndpoint()), false);
+        install(FTSDKConfig.builder(localEndpoint()).setDataModifier((key, value) ->
+                "device_uuid".equals(key) ? "fixture_device" : value), false);
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         instrumentation.runOnMainSync(() -> FTSdk.initRUMWithConfig(new FTRUMConfig()
                 .setRumAppId("foreground").setSessionSamplingRate(0).setSessionOnErrorSamplingRate(0)
@@ -330,8 +372,35 @@ public class FTMetricsDeviceTest {
         await(() -> metricBody().contains(" loading_time="), "automatic view not measured");
         String body = metricBody();
         assertEquals(body, 1, body.split(" loading_time=", -1).length - 1);
-        assertFalse(body, body.contains("fps_") || body.contains("device_uuid="));
+        assertFalse(body, body.contains("fps_") || body.contains("userid="));
+        for (String line : body.split("\n")) assertTrue(line, line.contains("device_uuid=fixture_device"));
         assertEquals(0, FTDataStoreManager.get().queryTotalCount(DataType.RUM_APP));
+    }
+
+    @Test
+    public void historicalNativeCrashInAccountSwitchMillisecondHasNoUser() throws Exception {
+        setupRum(localEndpoint(), "switch", 0, 0, false, RumMetricType.STABILITY);
+        File dump = File.createTempFile("tombstone", ".native.xcrash",
+                InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir());
+        try {
+            try (FileOutputStream output = new FileOutputStream(dump)) {
+                output.write(65);
+            }
+            FTSdk.bindRumUserData("original");
+            // Some Android versions round File.setLastModified to whole seconds.
+            // Align the persisted binding with the actual timestamp read by the replay path.
+            long switchedAt = dump.lastModified();
+            assertTrue(switchedAt > 0);
+            bindAt("replacement", switchedAt);
+            FTExceptionHandler.get().uploadNativeCrashBackground(dump, AppState.UNKNOWN, true, null);
+            await(() -> queued() == 1, "missing historical crash");
+            String body = metricBody();
+            assertTrue(body, body.contains(" crash=1i " + TimeUnit.MILLISECONDS.toNanos(switchedAt)));
+            assertFalse(body, body.contains("userid="));
+        } finally {
+            FTSdk.unbindRumUserData();
+            dump.delete();
+        }
     }
 
     @Test

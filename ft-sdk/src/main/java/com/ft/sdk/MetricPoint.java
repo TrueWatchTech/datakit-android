@@ -2,6 +2,7 @@ package com.ft.sdk;
 
 import com.ft.sdk.garble.bean.DataType;
 import com.ft.sdk.garble.bean.SyncData;
+import com.ft.sdk.garble.threadpool.RunnerCompleteCallBack;
 import com.ft.sdk.garble.utils.Utils;
 
 import java.util.HashMap;
@@ -17,6 +18,7 @@ final class MetricPoint {
     private final Map<String, String> links = new LinkedHashMap<>();
     long time;
     String issueKey; // Internal only. Never a time-series tag.
+    RunnerCompleteCallBack issueCompletion;
 
     MetricPoint(String measurement, Map<String, String> tags, Map<String, ? extends Number> fields) {
         requireText(measurement);

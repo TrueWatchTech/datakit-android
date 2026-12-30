@@ -236,7 +236,7 @@ public class URLConnectionDeviceTest {
             HttpURLConnection pending=connection(server,"/data",true);InputStream afterShutdown=pending.getInputStream();
             FTURLConnectionResourceReporter.shutdown();
             assertFalse(Calls.open(server.url("/data")) instanceof FTHttpsURLConnection);
-            FTURLConnectionResourceReporter.activate();
+            FTURLConnectionResourceReporter.activate(config);
             while(afterShutdown.read()!=-1){}afterShutdown.close();pending.disconnect();assertCounts(0);
             // Weak registry and active requests are both bounded even for unused retained connections.
             List<URLConnection> retained=new ArrayList<>();
@@ -316,17 +316,42 @@ public class URLConnectionDeviceTest {
                 consume(connection(server, "/data", true));
             } finally { unblock.countDown(); }
             assertCounts(1);
-            try (Cursor cursor = target.getContentResolver().query(FTContentProvider.getUriActionData(), null, null, null, null)) {
-                assertNotNull(cursor); assertTrue(cursor.moveToFirst());
-                assertEquals(0, cursor.getInt(cursor.getColumnIndexOrThrow(FTSQL.RUM_COLUMN_PENDING_RESOURCE)));
-                assertEquals(1, cursor.getInt(cursor.getColumnIndexOrThrow(FTSQL.RUM_COLUMN_RESOURCE_COUNT)));
-            }
+            java.util.regex.Matcher actionId = java.util.regex.Pattern.compile(",action_id=([^, ]+)")
+                    .matcher(resources().get(0));
+            assertTrue("Resource must reference the request Action", actionId.find());
+            assertRequestAction(actionId.group(1));
             HttpURLConnection old = connection(server, "/data", true);
             InputStream late = old.getInputStream();
             shutdown(); install();
             while (late.read() != -1) { }
             late.close(); old.disconnect(); assertCounts(0);
         }
+    }
+
+    private void assertRequestAction(String id) throws Exception {
+        try (Cursor cursor = target.getContentResolver().query(FTContentProvider.getUriActionData(),
+                null, FTSQL.RUM_COLUMN_ID + "=?", new String[]{id}, null)) {
+            assertNotNull(cursor);
+            if (cursor.moveToFirst()) {
+                assertEquals(0, cursor.getInt(cursor.getColumnIndexOrThrow(FTSQL.RUM_COLUMN_PENDING_RESOURCE)));
+                assertEquals(1, cursor.getInt(cursor.getColumnIndexOrThrow(FTSQL.RUM_COLUMN_RESOURCE_COUNT)));
+                return;
+            }
+        }
+        // Once the Action closes, its aggregate can be removed before this assertion runs.
+        java.util.regex.Pattern count = java.util.regex.Pattern.compile("(^|[ ,])action_resource_count=1(?:\\.0+)?i?(?=[ ,])");
+        for (int attempt = 0; attempt < 50; attempt++) {
+            for (SyncData data : FTDataStoreManager.get().queryDataByDataByTypeLimitDesc(0, DataType.RUM_APP)) {
+                String line = data.getDataString();
+                if (line.startsWith("action,") && hasTag(line, "action_id", id)) {
+                    assertTrue("Unexpected Action", hasTag(line, "action_name", "request"));
+                    assertTrue("Closed Action must count one Resource", count.matcher(line).find());
+                    return;
+                }
+            }
+            Thread.sleep(20);
+        }
+        fail("No aggregate or serialized Action for the request Resource");
     }
 
     @Test public void disabledOrOldPluginStillPerformsRealHttps() throws Exception {

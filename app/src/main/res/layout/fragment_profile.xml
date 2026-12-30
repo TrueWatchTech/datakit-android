@@ -14,7 +14,7 @@
         android:gravity="center"
         android:layout_marginBottom="24dp" />
 
-    <!-- 用户头像占位符 -->
+    <!-- Profile picture placeholder -->
     <View
         android:layout_width="80dp"
         android:layout_height="80dp"
@@ -22,7 +22,7 @@
         android:background="@android:color/darker_gray"
         android:layout_marginBottom="16dp" />
 
-    <!-- 用户信息 -->
+    <!-- Profile details -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -66,7 +66,7 @@
 
     </LinearLayout>
 
-    <!-- 操作按钮 -->
+    <!-- Actions -->
     <Button
         android:id="@+id/edit_profile_button"
         android:layout_width="match_parent"

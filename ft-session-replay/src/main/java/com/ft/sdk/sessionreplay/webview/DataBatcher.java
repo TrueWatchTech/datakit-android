@@ -79,6 +79,7 @@ public class DataBatcher {
     }
 
     public void onData(SessionReplayRumContext context, String jsonString) {
+        long capturedAtNs = System.nanoTime();
         RecordWriter writer = writerCallback.getWriter();
 
         if (writer instanceof NoOpRecordWriter) {
@@ -89,7 +90,7 @@ public class DataBatcher {
                 return;
             }
             // Cache data when writer is NoOpRecordWriter
-            cacheData(context, jsonString);
+            cacheData(context, jsonString, capturedAtNs);
             return;
         }
 
@@ -97,16 +98,15 @@ public class DataBatcher {
         processCachedData(context, writer);
 
         // Process current data
-        onDataInternal(context, jsonString, writer);
+        onDataInternal(context, jsonString, writer, capturedAtNs);
     }
 
 
     /**
      * Cache data when writer is NoOpRecordWriter
      */
-    private void cacheData(SessionReplayRumContext context, String jsonString) {
+    private void cacheData(SessionReplayRumContext context, String jsonString, long capturedAtNs) {
         String viewId = context.getViewId();
-        long currentTime = System.currentTimeMillis();
 
         synchronized (cachedDataMap) {
             List<CachedData> cachedDataList = cachedDataMap.get(viewId);
@@ -135,7 +135,7 @@ public class DataBatcher {
                                     internalLogger.d(TAG, "Processing cached data for viewId: " + viewId + " after 300ms retry, count: " + dataList.size());
                                     try {
                                         for (CachedData cachedData : dataList) {
-                                            onDataInternal(cachedData.getContext(), cachedData.getJsonString(), retryWriter);
+                                            onDataInternal(cachedData.getContext(), cachedData.getJsonString(), retryWriter, cachedData.capturedAtNs);
                                         }
                                     } catch (Exception e) {
                                         internalLogger.e(TAG, "Error processing cached data after retry: " + Log.getStackTraceString(e));
@@ -147,11 +147,11 @@ public class DataBatcher {
                 }, CACHE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
                 // Store timeout task in the first cached data
-                CachedData firstCachedData = new CachedData(context, jsonString, currentTime, timeoutTask);
+                CachedData firstCachedData = new CachedData(context, jsonString, capturedAtNs, timeoutTask);
                 cachedDataList.add(firstCachedData);
             } else {
                 // If cached data already exists, add new data directly (no timeout task needed)
-                CachedData cachedData = new CachedData(context, jsonString, currentTime, null);
+                CachedData cachedData = new CachedData(context, jsonString, capturedAtNs, null);
                 cachedDataList.add(cachedData);
             }
         }
@@ -186,7 +186,7 @@ public class DataBatcher {
             try {
                 internalLogger.d(TAG, "Processing cached data for viewId: " + viewId + ", count: " + cachedDataList.size());
                 for (CachedData cachedData : cachedDataList) {
-                    onDataInternal(cachedData.getContext(), cachedData.getJsonString(), writer);
+                    onDataInternal(cachedData.getContext(), cachedData.getJsonString(), writer, cachedData.capturedAtNs);
                 }
             } catch (Exception e) {
                 internalLogger.e(TAG, "Error processing cached data: " + Log.getStackTraceString(e));
@@ -197,7 +197,7 @@ public class DataBatcher {
     /**
      * Internal data processing method, extracted from original data processing logic
      */
-    private void onDataInternal(SessionReplayRumContext context, String jsonString, RecordWriter writer) {
+    private void onDataInternal(SessionReplayRumContext context, String jsonString, RecordWriter writer, long capturedAtNs) {
         try {
             JsonObject jsonObject = new JsonParser().parse(jsonString).getAsJsonObject();
             // Process local CSS files
@@ -222,7 +222,7 @@ public class DataBatcher {
 
             Batch batch = batchMap.get(context.getViewId());
             if (batch == null) {
-                Batch created = new Batch(context, writer);
+                Batch created = new Batch(context, writer, capturedAtNs);
                 Batch existing = batchMap.get(context.getViewId());
                 batch = (existing != null) ? existing : created;
             }
@@ -446,13 +446,13 @@ public class DataBatcher {
     private static class CachedData {
         private final SessionReplayRumContext context;
         private final String jsonString;
-        private final long timestamp;
+        private final long capturedAtNs;
         private final ScheduledFuture<?> timeoutTask;
 
-        CachedData(SessionReplayRumContext context, String jsonString, long timestamp, ScheduledFuture<?> timeoutTask) {
+        CachedData(SessionReplayRumContext context, String jsonString, long capturedAtNs, ScheduledFuture<?> timeoutTask) {
             this.context = context;
             this.jsonString = jsonString;
-            this.timestamp = timestamp;
+            this.capturedAtNs = capturedAtNs;
             this.timeoutTask = timeoutTask;
         }
 
@@ -462,10 +462,6 @@ public class DataBatcher {
 
         public String getJsonString() {
             return jsonString;
-        }
-
-        public long getTimestamp() {
-            return timestamp;
         }
 
         public ScheduledFuture<?> getTimeoutTask() {
@@ -478,8 +474,10 @@ public class DataBatcher {
         private final List<MobileRecord> buffer = new ArrayList<>();
         private ScheduledFuture<?> flushTask;
         private final RecordWriter writer;
+        private final long capturedAtNs;
 
-        Batch(SessionReplayRumContext context, RecordWriter writer) {
+        Batch(SessionReplayRumContext context, RecordWriter writer, long capturedAtNs) {
+            this.capturedAtNs = capturedAtNs;
             this.context = context;
             this.writer = writer;
         }
@@ -527,7 +525,7 @@ public class DataBatcher {
             try {
                 writer.write(new EnrichedRecord(context.getApplicationId(),
                         context.getSessionId(), context.getViewId(), true, toSend,
-                        context.getGlobalContext()));
+                        context.getGlobalContext(), capturedAtNs));
 
             } catch (Throwable t) {
                 internalLogger.e(TAG, Log.getStackTraceString(t));

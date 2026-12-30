@@ -12,15 +12,18 @@ import com.google.gson.JsonObject;
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Responsible for session replay resource upload logic
  */
 public class SessionReplayResourceUploader implements IUploader {
 
+    private static final Gson GSON = new Gson();
     private static final String TAG = "SessionReplayResourceUploader";
 
     public static final String KEY_APP_ID = "app_id";
@@ -105,6 +108,8 @@ public class SessionReplayResourceUploader implements IUploader {
                 group.fileNames,
                 group.globalContext
         );
+        // Match a cancelled body upload: unlock the batch without discarding unsent images.
+        if (existingFilesResult == null) return null;
         if (!existingFilesResult.isSuccess()) {
             internalLogger.w(TAG, "Skip resource upload because checking existing files failed");
             return existingFilesResult.getFailureResult() != null
@@ -136,14 +141,15 @@ public class SessionReplayResourceUploader implements IUploader {
      * @return list of existing file names
      */
     private ExistingFilesCheckResult checkExistingFiles(String appId, List<String> fileNames, Map<String, Object> globalContext) {
-        List<String> existingFiles = new ArrayList<>();
+        Set<String> existingFiles = new HashSet<>();
 
         if (uploadCallback != null) {
             UploadResult result = uploadCallback.onCheckFilesExist(appId, fileNames, globalContext);
-            if (result != null && result.isSuccess() && result.getResponse() != null
+            if (result == null) return null;
+            if (result.isSuccess() && result.getResponse() != null
                     && !result.getResponse().isEmpty()) {
                 try {
-                    JsonObject responseJson = new Gson().fromJson(result.getResponse(), JsonObject.class);
+                    JsonObject responseJson = GSON.fromJson(result.getResponse(), JsonObject.class);
                     if (responseJson != null && responseJson.has("content")) {
                         JsonObject contentObject = responseJson.getAsJsonObject("content");
                         if (contentObject != null) {
@@ -161,10 +167,9 @@ public class SessionReplayResourceUploader implements IUploader {
                 }
                 return new ExistingFilesCheckResult(true, existingFiles, null);
             } else {
-                internalLogger.w(TAG, "Check existing files failed or returned null: "
-                        + (result != null ? result.getResponse() : "null"));
+                internalLogger.w(TAG, "Check existing files failed: " + result.getResponse());
                 return new ExistingFilesCheckResult(false, existingFiles,
-                        result != null && result.isNeedReTry() ? result : null);
+                        result.isNeedReTry() ? result : null);
             }
         }
 
@@ -210,10 +215,10 @@ public class SessionReplayResourceUploader implements IUploader {
 
     private static class ExistingFilesCheckResult {
         private final boolean success;
-        private final List<String> existingFiles;
+        private final Set<String> existingFiles;
         private final UploadResult failureResult;
 
-        private ExistingFilesCheckResult(boolean success, List<String> existingFiles,
+        private ExistingFilesCheckResult(boolean success, Set<String> existingFiles,
                                          UploadResult failureResult) {
             this.success = success;
             this.existingFiles = existingFiles;

@@ -15,6 +15,7 @@ import com.ft.sdk.sessionreplay.internal.TouchPrivacyManager;
 import com.ft.sdk.sessionreplay.internal.async.RecordedDataQueueRefs;
 import com.ft.sdk.sessionreplay.internal.recorder.callback.DefaultInteropViewCallback;
 import com.ft.sdk.sessionreplay.model.Wireframe;
+import com.ft.sdk.sessionreplay.recorder.InteropViewCallback;
 import com.ft.sdk.sessionreplay.recorder.MappingContext;
 import com.ft.sdk.sessionreplay.recorder.OptionSelectorDetector;
 import com.ft.sdk.sessionreplay.recorder.SystemInformation;
@@ -69,16 +70,20 @@ public class SnapshotProducer {
             ImagePrivacy imagePrivacy,
             RecordedDataQueueRefs recordedDataQueueRefs
     ) {
-        return convertViewToNode(
-                rootView,
-                new MappingContext(systemInformation, imageWireframeHelper,
-                        false, textAndInputPrivacy, imagePrivacy,
-                        touchPrivacyManager, new DefaultInteropViewCallback(
-                        treeViewTraversal, recordedDataQueueRefs
-                ), sdkCore != null && sdkCore.isHeatMapEnabled()),
-                new LinkedList<>(),
-                recordedDataQueueRefs
-        );
+        PermanentIdResolver ids = sdkCore != null && sdkCore.isHeatMapEnabled()
+                ? new PermanentIdResolver(sdkCore) : null;
+        InteropViewCallback interop = ids == null
+                ? new DefaultInteropViewCallback(treeViewTraversal, recordedDataQueueRefs)
+                : (view, context) -> treeViewTraversal.traverse(view, context, recordedDataQueueRefs, ids)
+                        .getMappedWireframes();
+        MappingContext context = new MappingContext(systemInformation, imageWireframeHelper, false,
+                textAndInputPrivacy, imagePrivacy, touchPrivacyManager, interop, ids != null);
+        try {
+            return convertViewToNode(rootView, context, new LinkedList<>(), recordedDataQueueRefs, ids);
+        } finally {
+            // Even a mapper retaining its callback cannot keep the captured hierarchy alive.
+            if (ids != null) ids.clear();
+        }
     }
 
     @UiThread
@@ -86,10 +91,13 @@ public class SnapshotProducer {
             View view,
             MappingContext mappingContext,
             LinkedList<Wireframe> parents,
-            RecordedDataQueueRefs recordedDataQueueRefs
+            RecordedDataQueueRefs recordedDataQueueRefs,
+            PermanentIdResolver ids
     ) {
         MappingContext localMappingContext = resolvePrivacyOverrides(view, mappingContext);
-        TreeViewTraversal.TraversedTreeView traversedTreeView = treeViewTraversal.traverse(view, localMappingContext, recordedDataQueueRefs);
+        TreeViewTraversal.TraversedTreeView traversedTreeView = ids == null
+                ? treeViewTraversal.traverse(view, localMappingContext, recordedDataQueueRefs)
+                : treeViewTraversal.traverse(view, localMappingContext, recordedDataQueueRefs, ids);
         TraversalStrategy nextTraversalStrategy = traversedTreeView.getNextActionStrategy();
         List<Wireframe> resolvedWireframes = traversedTreeView.getMappedWireframes();
 
@@ -114,7 +122,7 @@ public class SnapshotProducer {
                 View viewChild = viewGroup.getChildAt(i);
                 if (viewChild == null) continue;
 
-                Node childNode = convertViewToNode(viewChild, childMappingContext, parentsCopy, recordedDataQueueRefs);
+                Node childNode = convertViewToNode(viewChild, childMappingContext, parentsCopy, recordedDataQueueRefs, ids);
                 if (childNode != null) {
                     childNodes.add(childNode);
                 }

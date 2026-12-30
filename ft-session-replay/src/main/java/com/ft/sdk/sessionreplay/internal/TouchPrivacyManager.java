@@ -33,7 +33,10 @@ public class TouchPrivacyManager {
      */
     @UiThread
     public void addTouchOverrideArea(Rect bounds, TouchPrivacy touchPrivacy) {
-        nextOverrideAreas.put(bounds, touchPrivacy);
+        // Equal bounds share a map key. Preserve HIDE priority just as for partial overlaps.
+        if (touchPrivacy == TouchPrivacy.HIDE || nextOverrideAreas.get(bounds) != TouchPrivacy.HIDE) {
+            nextOverrideAreas.put(bounds, touchPrivacy);
+        }
     }
 
     @UiThread

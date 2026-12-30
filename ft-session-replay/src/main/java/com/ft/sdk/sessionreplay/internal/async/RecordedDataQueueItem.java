@@ -15,6 +15,11 @@ public abstract class RecordedDataQueueItem {
         return recordedQueuedItemContext;
     }
 
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public long getCapturedAtNs() {
+        return recordedQueuedItemContext == null ? creationTimeStampInNs : recordedQueuedItemContext.getCapturedAtNs();
+    }
+
     public abstract boolean isValid();
 
     public abstract boolean isReady();

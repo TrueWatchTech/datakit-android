@@ -67,10 +67,10 @@ public class ResourceQueueTimingReproTest extends BaseTest {
 
             assertTrue("Reproduction did not complete", completion.await(15, TimeUnit.SECONDS));
             assertNotNull(result.get());
-            assertTrue(result.get(), result.get().startsWith("结论：已复现"));
-            assertTrue(result.get(), result.get().contains("第一条结束后 ResourceBean 被重建：是"));
-            assertTrue(result.get(), result.get().contains("ResourceBean.startTime 距 callStart："));
-            assertTrue(result.get(), result.get().contains("推算 Unknown："));
+            assertTrue(result.get(), result.get().startsWith("Issue reproduced"));
+            assertTrue(result.get(), result.get().contains("ResourceBean recreated after the first call = yes"));
+            assertTrue(result.get(), result.get().contains("ResourceBean.startTime offset from callStart = "));
+            assertTrue(result.get(), result.get().contains("Estimated Unknown duration = "));
         } finally {
             repro.close();
         }

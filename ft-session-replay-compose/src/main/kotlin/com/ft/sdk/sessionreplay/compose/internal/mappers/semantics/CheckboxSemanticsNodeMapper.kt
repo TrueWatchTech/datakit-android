@@ -15,6 +15,7 @@ import com.ft.sdk.sessionreplay.ImagePrivacy
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy
 import com.ft.sdk.sessionreplay.compose.internal.data.SemanticsWireframe
 import com.ft.sdk.sessionreplay.compose.internal.data.UiContext
+import com.ft.sdk.sessionreplay.compose.internal.reflection.Material3Theme
 import com.ft.sdk.sessionreplay.compose.internal.utils.ColorUtils
 import com.ft.sdk.sessionreplay.compose.internal.utils.PathUtils
 import com.ft.sdk.sessionreplay.compose.internal.utils.SemanticsUtils
@@ -38,7 +39,12 @@ internal class CheckboxSemanticsNodeMapper(
         parentContext: UiContext,
         asyncJobStatusCallback: AsyncJobStatusCallback
     ): SemanticsWireframe {
-        val globalBounds = resolveBounds(semanticsNode)
+        val bounds = resolveBounds(semanticsNode, parentContext)
+        val globalBounds = GlobalBounds(
+            bounds.x + (bounds.width - CHECKBOX_SIZE_DP) / 2,
+            bounds.y + (bounds.height - CHECKBOX_SIZE_DP) / 2,
+            CHECKBOX_SIZE_DP.toLong(), CHECKBOX_SIZE_DP.toLong()
+        )
 
         val checkableWireframes = if (isCheckboxMasked(parentContext)) {
             listOf(
@@ -48,12 +54,15 @@ internal class CheckboxSemanticsNodeMapper(
                 )
             )
         } else {
+            val state = semanticsNode.config.getOrNull(SemanticsProperties.ToggleableState)
             createCheckboxWireframes(
                 parentContext = parentContext,
                 asyncJobStatusCallback = asyncJobStatusCallback,
-                semanticsNode = semanticsNode,
+                nodeId = semanticsNode.id,
+                onDraw = semanticsUtils.resolveOnDrawInstance(semanticsNode),
+                showMark = state == ToggleableState.On || state == ToggleableState.Indeterminate,
                 globalBounds = globalBounds,
-                currentIndex = 0
+                node = semanticsNode
             )
         }
 
@@ -72,7 +81,7 @@ internal class CheckboxSemanticsNodeMapper(
     ): Wireframe {
         // TODO RUM-5118: Decide how to display masked checkbox, Currently use old unchecked shape wireframe,
         return createUncheckedState(
-            semanticsNode = semanticsNode,
+            nodeId = semanticsNode.id,
             globalBounds = globalBounds,
             backgroundColor = DEFAULT_COLOR_WHITE,
             borderColor = DEFAULT_COLOR_BLACK,
@@ -81,39 +90,51 @@ internal class CheckboxSemanticsNodeMapper(
     }
 
     @Suppress("LongMethod")
-    private fun createCheckboxWireframes(
+    internal fun createCheckboxWireframes(
         parentContext: UiContext,
         asyncJobStatusCallback: AsyncJobStatusCallback,
-        semanticsNode: SemanticsNode,
+        nodeId: Int,
+        onDraw: Any?,
+        showMark: Boolean,
         globalBounds: GlobalBounds,
-        currentIndex: Int
+        currentIndex: Int = 0,
+        node: SemanticsNode? = null
     ): List<Wireframe> {
-        val borderColor = resolveBorderColor(semanticsNode)
-        val rawFillColor = semanticsUtils.resolveCheckboxFillColor(semanticsNode)
-        val rawCheckmarkColor = semanticsUtils.resolveCheckmarkColor(semanticsNode)
-        val fillColorRgba = rawFillColor?.let { convertColor(it) } ?: DEFAULT_COLOR_WHITE
+        val rawFillColor = semanticsUtils.resolveCheckboxFillColor(onDraw)
+        val rawCheckmarkColor = semanticsUtils.resolveCheckmarkColor(onDraw)
+        val theme = if (rawFillColor == null && node != null &&
+            !node.config.contains(SemanticsProperties.Disabled)
+        ) Material3Theme.colors(node.layoutInfo) else null
+        val primary = theme?.primary?.let { convertColor(it.value.toLong()) }
+        val fillColorRgba = rawFillColor?.let { convertColor(it) }
+            ?: if (showMark) primary ?: DEFAULT_COLOR_WHITE else "#00000000"
         val fallbackColor = parentContext.parentContentColor?.takeIf { colorUtils.isDarkColor(it) }?.let {
             DEFAULT_COLOR_WHITE
         } ?: DEFAULT_COLOR_BLACK
+        val borderColor = semanticsUtils.resolveBorderColor(onDraw)?.let { convertColor(it) }
+            ?: if (showMark && primary != null) primary else fallbackColor
         val checkmarkColorRgba = rawCheckmarkColor?.let { convertColor(it) }
-            ?: fallbackColor
-        val parsedFillColor = colorUtils.parseColorSafe(fillColorRgba)
-        val isChecked = isCheckboxChecked(semanticsNode)
-        val checkmarkColor = resolveCheckmarkColor(isChecked, checkmarkColorRgba, parsedFillColor)
+            ?: theme?.onPrimary?.let { convertColor(it.value.toLong()) }
+            ?: if (colorUtils.isDarkColor(fillColorRgba)) DEFAULT_COLOR_WHITE else DEFAULT_COLOR_BLACK
+        val checkmarkColor = if (showMark) {
+            colorUtils.parseColorSafe(checkmarkColorRgba)
+        } else {
+            android.graphics.Color.TRANSPARENT
+        }
 
         val wireframes = mutableListOf<Wireframe>()
 
-        if (parsedFillColor != null && checkmarkColor != null) {
-            val composePath = semanticsUtils
-                .resolveCheckPath(semanticsNode)
+        if (checkmarkColor != null) {
+            val composePath = semanticsUtils.resolveCheckPath(onDraw)
 
-            val androidPath = composePath?.let { checkPath ->
-                pathUtils.asAndroidPathSafe(checkPath)
-            }
+            val androidPath = composePath?.let { pathUtils.asAndroidPathSafe(it) }
+                ?: if (parentContext.imagePrivacy != ImagePrivacy.MASK_ALL) {
+                    node?.config?.getOrNull(SemanticsProperties.ToggleableState)?.let { fallbackMark(it) }
+                } else null
 
             if (androidPath != null) {
                 parentContext.imageWireframeHelper.createImageWireframeByPath(
-                    resolveId(semanticsNode, currentIndex),
+                    wireframeId(nodeId, currentIndex),
                     globalBounds,
                     androidPath,
                     checkmarkColor,
@@ -126,7 +147,8 @@ internal class CheckboxSemanticsNodeMapper(
                     asyncJobStatusCallback,
                     null,
                     ShapeStyle(fillColorRgba, 1f, CHECKBOX_CORNER_RADIUS),
-                    ShapeBorder(borderColor, BOX_BORDER_WIDTH_DP),
+                    // A translucent fill must not be composited twice under an identical border.
+                    if (borderColor == fillColorRgba) null else ShapeBorder(borderColor, BOX_BORDER_WIDTH_DP),
                     null
                 )?.let { imageWireframe ->
                     wireframes.add(imageWireframe)
@@ -138,45 +160,41 @@ internal class CheckboxSemanticsNodeMapper(
             return wireframes
         }
 
-        // if we failed to create a wireframe from the path
+        if (!showMark) {
+            return listOf(createUncheckedState(nodeId, globalBounds, fillColorRgba, borderColor, currentIndex))
+        }
         return createManualCheckedWireframes(
-            parentContext = parentContext,
-            semanticsNode = semanticsNode,
+            strokeColor = checkmarkColorRgba,
+            nodeId = nodeId,
             globalBounds = globalBounds,
             backgroundColor = fillColorRgba,
             borderColor = borderColor
         )
     }
 
-    private fun resolveCheckmarkColor(isChecked: Boolean, checkmarkColorRgba: String, fillColor: Int?): Int? =
-        if (isChecked) {
-            colorUtils.parseColorSafe(checkmarkColorRgba)
+    // Keep the same image wireframe type across toggles, just as with the real
+    // Material path. Off uses transparent ink. Masked checkboxes never reach here.
+    private fun fallbackMark(state: ToggleableState) = android.graphics.Path().apply {
+        moveTo(3f, 10f)
+        if (state == ToggleableState.Indeterminate) {
+            lineTo(17f, 10f)
         } else {
-            fillColor
+            lineTo(8f, 15f)
+            lineTo(17f, 5f)
         }
-
-    private fun resolveBorderColor(semanticsNode: SemanticsNode): String {
-        return semanticsUtils.resolveBorderColor(semanticsNode)
-            ?.let { rawColor ->
-                convertColor(rawColor)
-            } ?: DEFAULT_COLOR_BLACK
     }
 
     private fun createManualCheckedWireframes(
-        parentContext: UiContext,
-        semanticsNode: SemanticsNode,
+        strokeColor: String,
+        nodeId: Int,
         globalBounds: GlobalBounds,
         backgroundColor: String,
         borderColor: String
     ): List<Wireframe> {
-        val strokeColor = parentContext.parentContentColor?.takeIf { colorUtils.isDarkColor(it) }?.let {
-            DEFAULT_COLOR_WHITE
-        } ?: DEFAULT_COLOR_BLACK
-
         val wireframes = mutableListOf<Wireframe>()
 
         val background = createUncheckedState(
-            semanticsNode = semanticsNode,
+            nodeId = nodeId,
             globalBounds = globalBounds,
             backgroundColor = backgroundColor,
             borderColor = borderColor,
@@ -190,7 +208,7 @@ internal class CheckboxSemanticsNodeMapper(
         val xPos = globalBounds.x + ((globalBounds.width / 2) - (checkmarkWidth / 2))
         val yPos = globalBounds.y + ((globalBounds.height / 2) - (checkmarkHeight / 2))
         val foreground = ShapeWireframe(
-            resolveId(semanticsNode, 1),
+            wireframeId(nodeId, 1),
             xPos.toLong(),
             yPos.toLong(),
             checkmarkWidth.toLong(),
@@ -205,13 +223,13 @@ internal class CheckboxSemanticsNodeMapper(
     }
 
     private fun createUncheckedState(
-        semanticsNode: SemanticsNode,
+        nodeId: Int,
         globalBounds: GlobalBounds,
         backgroundColor: String,
         borderColor: String,
         currentIndex: Int
     ) = ShapeWireframe(
-        resolveId(semanticsNode, currentIndex),
+        wireframeId(nodeId, currentIndex),
         globalBounds.x,
         globalBounds.y,
         CHECKBOX_SIZE_DP.toLong(),
@@ -220,9 +238,6 @@ internal class CheckboxSemanticsNodeMapper(
         ShapeStyle(backgroundColor, 1f, CHECKBOX_CORNER_RADIUS),
         ShapeBorder(borderColor, BOX_BORDER_WIDTH_DP)
     )
-
-    private fun isCheckboxChecked(semanticsNode: SemanticsNode): Boolean =
-        semanticsNode.config.getOrNull(SemanticsProperties.ToggleableState) == ToggleableState.On
 
     internal companion object {
         // when we create the checkmark manually, what % of the checkbox size should it be

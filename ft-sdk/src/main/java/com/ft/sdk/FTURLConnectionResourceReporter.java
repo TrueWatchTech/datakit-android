@@ -3,6 +3,7 @@ package com.ft.sdk;
 import com.ft.sdk.garble.bean.NetStatusBean;
 import com.ft.sdk.garble.bean.ResourceParams;
 import com.ft.sdk.garble.threadpool.EventConsumerThreadPool;
+import com.ft.sdk.garble.utils.LogUtils;
 
 import java.net.URL;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ final class FTURLConnectionResourceReporter {
     static final long IDLE_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static long epoch;
     private static boolean accepting;
+    private static boolean skippedBeforeInit;
     private static final HashMap<String, FTURLConnectionRequestState> ACTIVE = new HashMap<>();
     private static final HashSet<String> PENDING_STARTS = new HashSet<>();
     private static ScheduledExecutorService cleaner;
@@ -75,8 +77,25 @@ final class FTURLConnectionResourceReporter {
         }
     };
 
-    static void activate() {
-        synchronized (LOCK) { accepting = true; }
+    // Called under LOCK by the plugin hook. Remember only that a connection was skipped.
+    static void noteSkippedConnection(Class<?> type) {
+        if (!accepting && !skippedBeforeInit && !FTURLConnectionInstrumentation.isExcludedAdapter(type)) {
+            skippedBeforeInit = true;
+        }
+    }
+
+    static void activate(FTRUMConfig config) {
+        boolean skipped;
+        synchronized (LOCK) {
+            accepting = true;
+            skipped = skippedBeforeInit;
+            skippedBeforeInit = false;
+        }
+        // Debug settings are unknown before installation. Never invoke log handlers under LOCK.
+        if (skipped && config.isRumEnable() && FTURLConnectionInstrumentation.resourceCollectionEnabled(config)) {
+            LogUtils.w(FTSdk.TAG, "HttpURLConnection Resource collection skipped for connections created "
+                    + "before RUM initialization. Check SDK initialization order.");
+        }
     }
 
     static boolean isAccepting() {
@@ -110,6 +129,7 @@ final class FTURLConnectionResourceReporter {
     static void shutdown() {
         synchronized (LOCK) {
             accepting = false;
+            skippedBeforeInit = false;
             epoch++;
             if (cleaner != null) {
                 cleaner.shutdownNow();

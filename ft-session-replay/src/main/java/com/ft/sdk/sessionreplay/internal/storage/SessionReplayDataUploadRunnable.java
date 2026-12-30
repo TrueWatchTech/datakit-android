@@ -6,22 +6,18 @@ import static com.ft.sdk.sessionreplay.SessionReplayConstants.INCREASE_PERCENT;
 import com.ft.sdk.api.context.SessionReplayContext;
 import com.ft.sdk.feature.Feature;
 import com.ft.sdk.feature.FeatureSdkCore;
-import com.ft.sdk.sessionreplay.SessionReplayConstants;
 import com.ft.sdk.sessionreplay.IUploader;
+import com.ft.sdk.sessionreplay.SessionReplayConstants;
 import com.ft.sdk.sessionreplay.SystemInfoProxy;
 import com.ft.sdk.sessionreplay.internal.persistence.BatchData;
 import com.ft.sdk.sessionreplay.internal.persistence.BatchId;
+import com.ft.sdk.sessionreplay.internal.persistence.BatchFileOrchestrator.ReadWindow;
 import com.ft.sdk.sessionreplay.internal.persistence.DataUploadConfiguration;
 import com.ft.sdk.sessionreplay.internal.persistence.Storage;
 import com.ft.sdk.sessionreplay.internal.utils.ExecutorUtils;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.List;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -72,6 +68,7 @@ public class SessionReplayDataUploadRunnable implements Runnable {
 
     @Override
     public void run() {
+        if (threadPoolExecutor.isShutdown()) return;
         UploadResult result = null;
         if (!systemInfoProxy.isUploadUrlAvailable()) {
             internalLogger.w(TAG, "Session Replay upload URL is not configured or invalid, skip upload", true);
@@ -83,10 +80,19 @@ public class SessionReplayDataUploadRunnable implements Runnable {
 
         if (systemInfoProxy.isNetworkAvailable() && systemInfoProxy.isBatteryHealthToSync()) {
             int batchConsumerAvailableAttempts = maxBatchesPerJob;
+            ReadWindow window = maxBatchesPerJob > 1 && storage instanceof ConsentAwareStorage
+                    ? new ReadWindow(maxBatchesPerJob) : null;
             do {
+                if (threadPoolExecutor.isShutdown()) return;
                 batchConsumerAvailableAttempts--;
-                consumeErrorSampledData();
-                result = handleNextBatch(sdkContext);
+                long errorTimeLine = sdkCore.getErrorTimeLine() / 1000000;
+                if (errorTimeLine > 0) {
+                    // Error migration can introduce older files between two reads.
+                    window = null;
+                    consumeErrorSampledData(errorTimeLine);
+                }
+                if (threadPoolExecutor.isShutdown()) return;
+                result = handleNextBatch(sdkContext, window);
 
             } while (batchConsumerAvailableAttempts > 0 && result != null && result.isSuccess());
         }
@@ -119,81 +125,47 @@ public class SessionReplayDataUploadRunnable implements Runnable {
     }
 
 
-    private void consumeErrorSampledData() {
-        long errorTimeLine = sdkCore.getErrorTimeLine() / 1000000;
-        long timeNow = System.currentTimeMillis();
-        if (errorTimeLine > 0) {
-            if (rootPath.exists()) {
-                String errorSampledPath;
-                String normalPath;
+    private void consumeErrorSampledData(long errorTimeLine) {
+        if (!(storage instanceof ConsentAwareStorage) || !rootPath.exists()) return;
 
-                if (Feature.SESSION_REPLAY_FEATURE_NAME.equals(featureName)) {
-                    errorSampledPath = SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_SAMPLED;
-                    normalPath = SessionReplayConstants.PATH_SESSION_REPLAY;
-                } else if (Feature.SESSION_REPLAY_RESOURCES_FEATURE_NAME.equals(featureName)) {
-                    errorSampledPath = SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_RESOURCE_SAMPLED;
-                    normalPath = SessionReplayConstants.PATH_SESSION_REPLAY_RESOURCE;
-                } else {
-                    errorSampledPath = SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_SAMPLED;
-                    normalPath = SessionReplayConstants.PATH_SESSION_REPLAY;
-                }
+        boolean resources = Feature.SESSION_REPLAY_RESOURCES_FEATURE_NAME.equals(featureName);
+        ConsentAwareStorage.Session session = ((ConsentAwareStorage) storage).fileSession();
+        if (session == null) {
+            File source = new File(rootPath, resources ? SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_RESOURCE_SAMPLED
+                    : SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_SAMPLED);
+            File target = new File(rootPath, resources ? SessionReplayConstants.PATH_SESSION_REPLAY_RESOURCE
+                    : SessionReplayConstants.PATH_SESSION_REPLAY);
+            migrateErrorFiles(source, target, errorTimeLine, System.currentTimeMillis());
+            return;
+        }
+        synchronized (session.filesLock) {
+            if (!session.canUpload()) return;
+            // Revocation only blocks pending files. Previously granted samples keep their error window.
+            long now = System.currentTimeMillis();
+            migrateErrorFiles(session.rolling(resources), session.granted(resources), errorTimeLine, now);
+            if (session.canMigrate()) {
+                migrateErrorFiles(session.pendingError(resources), session.pending(resources), errorTimeLine, now);
+            }
+        }
+    }
 
-                File sampledOnErrorPath = new File(rootPath, errorSampledPath);
-                File[] files = sampledOnErrorPath.listFiles();
-                if (files != null) {
-                    for (File file : files) {
-                        if (file.isFile()) {
-                            long fileTime = file.lastModified();
-                            if (fileTime < errorTimeLine) {
-                                File moveTargetPath = new File(rootPath, normalPath + "/" + file.getName());
-                                if (moveFile(file, moveTargetPath)) {
-                                    internalLogger.d(TAG, "SR consumeErrorSampledData: " + featureName + " - " + file.getName());
-                                }
-                            }
-                            deleteExpired(file, timeNow);
-                        }
-                    }
+    void migrateErrorFiles(File source, File destination, long errorTimeLine, long timeNow) {
+        File[] files = source.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isFile()) continue;
+            if (file.lastModified() < errorTimeLine) {
+                // Preserve the original modification time for both error caches.
+                File target = new File(destination, file.getName());
+                if ((destination.isDirectory() || destination.mkdirs()) && !target.exists() && file.renameTo(target)) {
+                    internalLogger.d(TAG, "SR consumeErrorSampledData: " + featureName + " - " + file.getName());
                 }
             }
+            deleteExpired(file, timeNow);
         }
     }
 
     private final static int ONE_MINUTES_IN_SECOND = 60000;
-
-
-    private boolean moveFile(File sourceFile, File destFile) {
-        // Ensure the parent directory of the target path exists
-        if (!destFile.getParentFile().exists()) {
-            destFile.getParentFile().mkdirs();
-        }
-
-        // Execute move: first copy the file, then delete the source file
-        boolean success = copyFile(sourceFile, destFile);
-
-        // If the copy is successful, delete the source file
-        if (success) {
-            success = sourceFile.delete();
-        }
-
-        return success;
-    }
-
-    private boolean copyFile(File sourceFile, File destFile) {
-        try (InputStream inputStream = new FileInputStream(sourceFile);
-             OutputStream outputStream = new FileOutputStream(destFile)) {
-
-            byte[] buffer = new byte[1024];
-            int length;
-            while ((length = inputStream.read(buffer)) > 0) {
-                outputStream.write(buffer, 0, length);
-            }
-            return true;
-        } catch (IOException e) {
-            e.printStackTrace();
-
-            return false;
-        }
-    }
 
 
     /**
@@ -212,22 +184,24 @@ public class SessionReplayDataUploadRunnable implements Runnable {
     }
 
 
-    private UploadResult handleNextBatch(SessionReplayContext context) {
+    private UploadResult handleNextBatch(SessionReplayContext context, ReadWindow window) {
         UploadResult result = null;
-        BatchData nextBatchData = storage.readNextBatch();
+        BatchData nextBatchData = window == null ? storage.readNextBatch()
+                : ((ConsentAwareStorage) storage).readNextBatch(window);
         if (nextBatchData != null) {
-            result = consumeBatch(
-                    context,
-                    nextBatchData.getId(),
-                    nextBatchData.getData(),
-                    nextBatchData.getMetadata()
-            );
+            if (threadPoolExecutor.isShutdown()) {
+                // Shutdown may have raced the disk read. Unlock without sending or deleting.
+                storage.confirmBatchRead(nextBatchData.getId(), new RemovalReason.Flushed(), false);
+                return null;
+            }
+            result = consumeBatch(context, nextBatchData.getId(), nextBatchData.getData(),
+                    nextBatchData.getMetadata());
         }
         return result;
     }
 
     private void handleNextUpload(long currentDelayIntervalMs) {
-        this.threadPoolExecutor.remove(this);
+        if (threadPoolExecutor.isShutdown()) return;
         ExecutorUtils.scheduleSafe(threadPoolExecutor,
                 featureName + ":data upload", currentDelayIntervalMs,
                 TimeUnit.MILLISECONDS,
@@ -243,8 +217,13 @@ public class SessionReplayDataUploadRunnable implements Runnable {
     ) {
         UploadResult result = null;
         try {
-            //internalLogger.d(TAG,"batchId:"+batchId.getId());
             result = dataUploader.upload(context, batch, batchMeta);
+        } catch (Exception e) {
+            // A failed upload has no result. Release the batch below without deleting it.
+            internalLogger.e(TAG, e.getMessage(), e);
+        }
+
+        try {
             if (result != null) {
                 storage.confirmBatchRead(batchId,
                         !result.isInvalid() ? new RemovalReason.Flushed()

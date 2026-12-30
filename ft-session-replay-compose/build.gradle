@@ -37,6 +37,14 @@ android {
     }
 }
 
+// Compile only the instrumentation host with Compose. Keep the published library unchanged.
+configurations.configureEach { configuration ->
+    if (configuration.name.startsWith('kotlinCompilerPluginClasspath') &&
+            configuration.name.endsWith('AndroidTest')) {
+        project.dependencies.add(configuration.name, 'androidx.compose.compiler:compiler:1.4.8')
+    }
+}
+
 dependencies {
     api project(":ft-session-replay")
 
@@ -49,6 +57,13 @@ dependencies {
     implementation 'androidx.compose.animation:animation-core:1.4.3'
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.lifecycle:lifecycle-common:2.6.2'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.7.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'androidx.activity:activity:1.7.0'
+    androidTestImplementation 'com.google.code.gson:gson:2.8.5'
 }
 
 apply from: '../maven_aar_publish.gradle'

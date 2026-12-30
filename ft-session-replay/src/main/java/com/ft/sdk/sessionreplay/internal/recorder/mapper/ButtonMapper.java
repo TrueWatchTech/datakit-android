@@ -1,6 +1,7 @@
 package com.ft.sdk.sessionreplay.internal.recorder.mapper;
 
 import android.widget.Button;
+import android.widget.Switch;
 
 import com.ft.sdk.sessionreplay.model.ShapeBorder;
 import com.ft.sdk.sessionreplay.model.TextWireframe;
@@ -38,6 +39,9 @@ public class ButtonMapper extends TextViewMapper<Button> {
             InternalLogger internalLogger
     ) {
         List<Wireframe> wireframes = super.map(view, mappingContext, asyncJobStatusCallback, internalLogger);
+        if (view instanceof Switch) {
+            return wireframes;
+        }
         List<Wireframe> modifiedWireframes = new ArrayList<>();
         for (Wireframe wireframe : wireframes) {
             if (wireframe instanceof TextWireframe) {

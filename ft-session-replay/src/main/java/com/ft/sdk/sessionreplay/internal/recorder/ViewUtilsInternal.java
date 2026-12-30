@@ -9,6 +9,7 @@ import android.widget.Toolbar;
 import androidx.appcompat.widget.ActionBarContextView;
 
 import com.ft.sdk.sessionreplay.internal.recorder.resources.DefaultImageWireframeHelper;
+import com.ft.sdk.sessionreplay.internal.utils.InvocationUtils;
 import com.ft.sdk.sessionreplay.utils.GlobalBounds;
 import com.ft.sdk.sessionreplay.utils.Utils;
 
@@ -16,6 +17,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class ViewUtilsInternal {
+    @SuppressLint("RestrictedApi")
+    private static final Class<?> ACTION_BAR_CONTEXT_VIEW =
+            InvocationUtils.resolveOptionalClass(() -> ActionBarContextView.class);
 
     private final Set<Integer> systemViewIds = new HashSet<>();
 
@@ -28,10 +32,9 @@ public class ViewUtilsInternal {
         return !view.isShown() || view.getWidth() <= 0 || view.getHeight() <= 0;
     }
 
-    @SuppressLint("RestrictedApi")
-    // ActionBarContextView is public, but has @RestrictTo(LIBRARY_GROUP_PREFIX)
     public boolean isSystemNoise(View view) {
-        return systemViewIds.contains(view.getId()) || view instanceof ViewStub || view instanceof ActionBarContextView;
+        return systemViewIds.contains(view.getId()) || view instanceof ViewStub ||
+                (ACTION_BAR_CONTEXT_VIEW != null && ACTION_BAR_CONTEXT_VIEW.isInstance(view));
     }
 
     public boolean isToolbar(View view) {

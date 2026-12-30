@@ -6,7 +6,9 @@
 package com.ft.sdk.sessionreplay.compose.internal.mappers.semantics
 import com.ft.sdk.sessionreplay.model.*
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.text.font.GenericFontFamily
@@ -16,7 +18,7 @@ import com.ft.sdk.sessionreplay.compose.internal.utils.BackgroundInfo
 import com.ft.sdk.sessionreplay.compose.internal.utils.SemanticsUtils
 import com.ft.sdk.sessionreplay.utils.ColorStringFormatter
 import com.ft.sdk.sessionreplay.utils.GlobalBounds
-import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 internal abstract class AbstractSemanticsNodeMapper(
     private val colorStringFormatter: ColorStringFormatter,
@@ -31,42 +33,36 @@ internal abstract class AbstractSemanticsNodeMapper(
     protected fun resolveId(semanticsNode: SemanticsNode, currentIndex: Int = 0): Long {
         // Use semantics node intrinsic id as the higher endian of Long type and the index of
         // the wireframe inside the node as the lower endian to generate a unique id.
-        return (semanticsNode.id.toLong() shl SEMANTICS_ID_BIT_SHIFT) + currentIndex
+        return wireframeId(semanticsNode.id, currentIndex)
     }
 
-    protected fun resolveBounds(semanticsNode: SemanticsNode): GlobalBounds {
-        return semanticsUtils.resolveInnerBounds(semanticsNode)
+    protected fun resolveBounds(semanticsNode: SemanticsNode, parentContext: UiContext): GlobalBounds {
+        return semanticsUtils.resolveInnerBounds(semanticsNode, parentContext.screenOffsetPx)
     }
 
     protected fun resolveModifierWireframes(
-        semanticsNode: SemanticsNode
-    ): List<Wireframe> {
-        return semanticsUtils.resolveBackgroundInfo(semanticsNode)
-            .mapIndexed { index, backgroundInfo ->
-                convertBackgroundInfoToWireframes(
-                    semanticsNode = semanticsNode,
-                    backgroundInfo = backgroundInfo,
-                    index = index
-                )
-            }
+        semanticsNode: SemanticsNode,
+        parentContext: UiContext
+    ): MutableList<Wireframe> {
+        val backgrounds = semanticsUtils.resolveBackgroundInfo(semanticsNode, parentContext.screenOffsetPx)
+        return resolveModifierWireframes(semanticsNode, backgrounds)
     }
 
-    protected fun resolveModifierShapeStyle(
-        semanticsNode: SemanticsNode
-    ): ShapeStyle? {
-        val backgroundColor = semanticsUtils.resolveBackgroundColor(semanticsNode)?.let { convertColor(it) }
-        val cornerRadius = semanticsUtils.resolveClipCornerRadius(semanticsNode)
-            ?: semanticsUtils.resolveBackgroundInfo(semanticsNode).lastOrNull()?.cornerRadius
-        if (backgroundColor == null && cornerRadius == null) {
-            return null
+    protected fun resolveModifierWireframes(
+        semanticsNode: SemanticsNode,
+        backgrounds: List<BackgroundInfo>,
+        border: ShapeBorder? = null
+    ): MutableList<Wireframe> =
+        backgrounds.mapIndexedTo(ArrayList(backgrounds.size)) { index, background ->
+            val outline = if (index == backgrounds.lastIndex) border else null
+            convertBackgroundInfoToWireframes(semanticsNode, background, index, outline)
         }
-        return ShapeStyle(backgroundColor, null, cornerRadius)
-    }
 
     private fun convertBackgroundInfoToWireframes(
         semanticsNode: SemanticsNode,
         backgroundInfo: BackgroundInfo,
-        index: Int
+        index: Int,
+        border: ShapeBorder?
     ): Wireframe {
         val shapeStyle = ShapeStyle(
             backgroundInfo.color?.let { convertColor(it) },
@@ -81,7 +77,7 @@ internal abstract class AbstractSemanticsNodeMapper(
             backgroundInfo.globalBounds.height,
             null,
             shapeStyle,
-            null
+            border
         )
     }
 
@@ -119,26 +115,47 @@ internal abstract class AbstractSemanticsNodeMapper(
         )
     }
 
-    protected fun convertColor(color: Long): String? {
-        return if (color == UNSPECIFIED_COLOR) {
-            null
-        } else {
-            val c = Color(color shr COMPOSE_COLOR_SHIFT)
-            colorStringFormatter.formatColorAndAlphaAsHexString(
-                c.toArgb(),
-                (c.alpha * MAX_ALPHA).roundToInt()
-            )
-        }
+    protected fun resolveBorder(stroke: BorderStroke?): ShapeBorder? {
+        val brush = stroke?.brush as? SolidColor ?: return null
+        if (!stroke.width.value.isFinite() || stroke.width.value < 0f) return null
+        val color = convertColor(brush.value.value.toLong()) ?: return null
+        return ShapeBorder(color, stroke.width.value.roundToLong().coerceAtLeast(1L))
     }
 
+    protected fun convertColor(color: Long): String? = colorStringFormatter.formatComposeColor(color)
+
     companion object {
-        /** As defined in Compose's ColorSpaces. */
-        private const val UNSPECIFIED_COLOR = 16L
-        private const val COMPOSE_COLOR_SHIFT = 32
-        private const val MAX_ALPHA = 255
-        private const val SEMANTICS_ID_BIT_SHIFT = 32
         private const val DEFAULT_FONT_SIZE = 12L
         private const val DEFAULT_FONT_FAMILY = "Roboto, sans-serif"
         protected const val DEFAULT_TEXT_COLOR = "#000000FF"
     }
+}
+
+internal fun wireframeId(semanticsId: Int, index: Int) = (semanticsId.toLong() shl 32) + index
+
+internal fun ColorStringFormatter.formatComposeColor(color: Long): String? {
+    // Only sRGB stores ARGB in the high word. Preserve the color space and alpha
+    // of wide-gamut colors until Compose converts them to sRGB for the player.
+    val value = Color(color.toULong())
+    if (value == Color.Unspecified) return null
+    return formatColorAsHexString(value.toArgb())
+}
+
+// The protocol supports one corner radius. Two complementary clips keep the
+// original bounds, border and alpha without painting any pixel twice.
+internal fun splitRoundedSides(
+    frame: ShapeWireframe,
+    secondId: Long,
+    leftRadius: Float,
+    rightRadius: Float
+): Pair<ShapeWireframe, ShapeWireframe>? {
+    val style = frame.shapeStyle ?: return null
+    if (frame.clip != null || frame.width < 2 || leftRadius == rightRadius) return null
+    val middle = frame.width / 2
+    fun half(id: Long, radius: Float, left: Long, right: Long) = ShapeWireframe(
+        id, frame.x, frame.y, frame.width, frame.height, WireframeClip(0L, 0L, left, right),
+        ShapeStyle(style.backgroundColor, style.opacity, radius), frame.border
+    )
+    return half(frame.id, leftRadius, 0L, frame.width - middle) to
+        half(secondId, rightRadius, middle, 0L)
 }

@@ -28,6 +28,8 @@ fun Modifier.sessionReplayHide(hide: Boolean): Modifier {
 
 /**
  * Allows overriding the image privacy for a composable in Session Replay.
+ * [ImagePrivacy.MASK_LARGE_ONLY] masks a source bitmap when its width or height
+ * reaches 100 dp at the current density, regardless of the displayed size or image loader.
  *
  * @param imagePrivacy the new privacy level to use for the composable.
  * @return a modifier with the Session Replay image privacy override

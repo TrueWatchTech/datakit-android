@@ -7,7 +7,6 @@ import android.content.res.ColorStateList;
 
 import androidx.annotation.UiThread;
 
-import com.ft.sdk.sessionreplay.SessionReplayPrivacy;
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy;
 import com.ft.sdk.sessionreplay.model.ShapeStyle;
 import com.ft.sdk.sessionreplay.model.ShapeWireframe;
@@ -51,58 +50,45 @@ public class SliderWireframeMapper implements WireframeMapper<Slider> {
             AsyncJobStatusCallback asyncJobStatusCallback,
             InternalLogger internalLogger
     ) {
-        Long activeTrackId = viewIdentifierResolver.resolveChildUniqueIdentifier(view, TRACK_ACTIVE_KEY_NAME);
         Long nonActiveTrackId = viewIdentifierResolver.resolveChildUniqueIdentifier(view, TRACK_NON_ACTIVE_KEY_NAME);
-        Long thumbId = viewIdentifierResolver.resolveChildUniqueIdentifier(view, THUMB_KEY_NAME);
-
-        if (activeTrackId == null || thumbId == null || nonActiveTrackId == null) {
-            return new ArrayList<>();
-        }
+        if (nonActiveTrackId == null) return new ArrayList<>();
 
         float screenDensity = mappingContext.getSystemInformation().getScreenDensity();
         GlobalBounds viewGlobalBounds = viewBoundsResolver.resolveViewGlobalBounds(view, screenDensity);
-        float normalizedSliderValue = normalizedValue(view);
         float viewAlpha = view.getAlpha();
-
-        // padding
-        long trackLeftPadding = trackLeftPadding(view, screenDensity);
         long trackTopPadding = Utils.densityNormalized(view.getPaddingTop(), screenDensity);
-
-        // colors
-        int[] drawableState = view.getDrawableState();
-        int trackActiveColor = getColor(view.getTrackActiveTintList(), drawableState);
-        int trackNonActiveColor = getColor(view.getTrackInactiveTintList(), drawableState);
-        int thumbColor = getColor(view.getThumbTintList(), drawableState);
-        String trackActiveColorAsHexa = colorStringFormatter.formatColorAndAlphaAsHexString(trackActiveColor, OPAQUE_ALPHA_VALUE);
-        String trackNonActiveColorAsHexa = colorStringFormatter.formatColorAndAlphaAsHexString(trackNonActiveColor, PARTIALLY_OPAQUE_ALPHA_VALUE);
-        String thumbColorAsHexa = colorStringFormatter.formatColorAndAlphaAsHexString(thumbColor, OPAQUE_ALPHA_VALUE);
-
-        // track dimensions
         long trackWidth = Utils.densityNormalized(view.getTrackWidth(), screenDensity);
         long trackHeight = Utils.densityNormalized(view.getTrackHeight(), screenDensity);
-        long trackActiveWidth = (long) (trackWidth * normalizedSliderValue);
-
-        // track positions
-        long trackXPos = viewGlobalBounds.getX() + trackLeftPadding;
+        long trackXPos = viewGlobalBounds.getX() + trackLeftPadding(view, screenDensity);
         long trackYPos = viewGlobalBounds.getY() + trackTopPadding + (viewGlobalBounds.getHeight() - trackHeight) / 2;
+        int[] drawableState = view.getDrawableState();
+        int trackNonActiveColor = getColor(view.getTrackInactiveTintList(), drawableState);
+        String trackNonActiveColorAsHexa = colorStringFormatter.formatColorAndAlphaAsHexString(
+                trackNonActiveColor, PARTIALLY_OPAQUE_ALPHA_VALUE);
 
-        // thumb dimensions
+        boolean showValue = mappingContext.getTextAndInputPrivacy() == TextAndInputPrivacy.MASK_SENSITIVE_INPUTS;
+        List<Wireframe> wireframes = new ArrayList<>(showValue ? 3 : 1);
+        wireframes.add(new ShapeWireframe(
+                nonActiveTrackId, trackXPos, trackYPos, trackWidth, trackHeight, null,
+                new ShapeStyle(trackNonActiveColorAsHexa, viewAlpha, null), null
+        ));
+        if (!showValue) return wireframes;
+
+        Long activeTrackId = viewIdentifierResolver.resolveChildUniqueIdentifier(view, TRACK_ACTIVE_KEY_NAME);
+        Long thumbId = viewIdentifierResolver.resolveChildUniqueIdentifier(view, THUMB_KEY_NAME);
+        if (activeTrackId == null || thumbId == null) return new ArrayList<>();
+
+        float normalizedSliderValue = normalizedValue(view);
+        long trackActiveWidth = (long) (trackWidth * normalizedSliderValue);
         long thumbHeight = Utils.densityNormalized(view.getThumbRadius() * 2, screenDensity);
-
-        // thumb positions
         long thumbXPos = (long) (trackXPos + trackWidth * normalizedSliderValue);
         long thumbYPos = viewGlobalBounds.getY() + trackTopPadding + (viewGlobalBounds.getHeight() - thumbHeight) / 2;
+        int trackActiveColor = getColor(view.getTrackActiveTintList(), drawableState);
+        int thumbColor = getColor(view.getThumbTintList(), drawableState);
+        String trackActiveColorAsHexa = colorStringFormatter.formatColorAndAlphaAsHexString(
+                trackActiveColor, OPAQUE_ALPHA_VALUE);
+        String thumbColorAsHexa = colorStringFormatter.formatColorAndAlphaAsHexString(thumbColor, OPAQUE_ALPHA_VALUE);
 
-        ShapeWireframe trackNonActiveWireframe = new ShapeWireframe(
-                nonActiveTrackId,
-                trackXPos,
-                trackYPos,
-                trackWidth,
-                trackHeight,
-                null,
-                new ShapeStyle(trackNonActiveColorAsHexa, viewAlpha, null),
-                null
-        );
         ShapeWireframe trackActiveWireframe = new ShapeWireframe(
                 activeTrackId,
                 trackXPos,
@@ -123,15 +109,8 @@ public class SliderWireframeMapper implements WireframeMapper<Slider> {
                 null
         );
 
-        List<Wireframe> wireframes = new ArrayList<>();
-        if (mappingContext.getTextAndInputPrivacy() == TextAndInputPrivacy.MASK_SENSITIVE_INPUTS) {
-            wireframes.add(trackNonActiveWireframe);
-            wireframes.add(trackActiveWireframe);
-            wireframes.add(thumbWireframe);
-        } else {
-            wireframes.add(trackNonActiveWireframe);
-        }
-
+        wireframes.add(trackActiveWireframe);
+        wireframes.add(thumbWireframe);
         return wireframes;
     }
 

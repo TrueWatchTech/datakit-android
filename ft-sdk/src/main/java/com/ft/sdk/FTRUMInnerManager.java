@@ -1253,7 +1253,11 @@ public class FTRUMInnerManager {
                 return;
             }
         }
-        FTMetrics.rum().issue(category, dateline);
+        if (category == FTIssueCategory.CRASH && !historical && callBack instanceof CrashCompletion) {
+            ((CrashCompletion) callBack).recordMetric(dateline);
+        } else {
+            FTMetrics.rum().issue(category, dateline, historical, null);
+        }
         FTIssueInfo issue = new FTIssueInfo(
                 category,
                 errorType,
@@ -1278,7 +1282,7 @@ public class FTRUMInnerManager {
                                           AppState state,
                                           HashMap<String, Object> tags,
                                           HashMap<String, Object> fields) {
-        FTMetrics.rum().issue(FTIssueCategory.ANR, dateline);
+        FTMetrics.rum().issue(FTIssueCategory.ANR, dateline, true, null);
         FTIssueInfo issue = createHistoricalAnrIssueInfo(stack, dateline, state);
         HashMap<String, Object> additionalFields =
                 issueFieldEnricher.provideAdditionalFields(issue);
@@ -1323,11 +1327,16 @@ public class FTRUMInnerManager {
                 //Exclude the scenario of reporting the last native crash error
                 SyncTaskManager.get().setErrorTimeLine(dateline, activeView);
 
-                if (activeView != null) {
-                    if (activeView.isSessionReplayErrorSampled()) {
-                        activeView.setHasReplay(true);
+                ActiveViewBean view = activeView;
+                if (view != null) {
+                    synchronized (view) {
+                        if (view.isSessionReplayErrorSampled()) view.setHasReplay(true);
                     }
                 }
+            }
+            if (collectType == CollectType.NOT_COLLECT && callBack instanceof CrashCompletion) {
+                // Do not release the crash handler early, even if the metric has finished.
+                return;
             }
             final HashMap<String, Object> tags = FTRUMConfigManager.get().getRUMPublicDynamicTags();
             final HashMap<String, Object> fields = RUMCustomKeys.newMap();
@@ -2356,8 +2365,8 @@ public class FTRUMInnerManager {
         HashMap<String, Object> fields = RUMCustomKeys.copy(bean.getProperty());
         fields.put(Constants.KEY_RUM_SESSION_START_REASON, bean.getSessionStartReason());
         fields.put(Constants.KEY_RUM_APP_STATE, viewAppState(bean, Utils.getCurrentNanoTime()));
-        if (bean.isHasReplay()) {
-            fields.put(Constants.KEY_HAS_REPLAY, true);
+        if (bean.isHasReplay() || bean.isReplayStopped()) {
+            fields.put(Constants.KEY_HAS_REPLAY, bean.isHasReplay());
         }
         if (bean.isSessionReplayErrorSampled()) {
             fields.put(Constants.KEY_SAMPLED_FOR_ERROR_REPLAY, true);
@@ -2415,7 +2424,12 @@ public class FTRUMInnerManager {
                 Constants.FT_MEASUREMENT_RUM_VIEW, tags, fields, new RunnerCompleteCallBack() {
                     @Override
                     public void onComplete() {
-                        FTDataStoreManager.get().updateViewUploadTime(bean.getId(), System.currentTimeMillis());
+                        long now = System.currentTimeMillis();
+                        if (bean.isClose()) {
+                            FTDataStoreManager.get().updateViewUploadTime(bean.getId(), now);
+                        } else {
+                            FTDataStoreManager.get().updateActiveViewUploadTime(bean.getId(), now);
+                        }
                     }
                 }, bean.getCollectType());
     }
@@ -2468,46 +2482,41 @@ public class FTRUMInnerManager {
         }
     }
 
-    void updateSessionViewMap(Map<String, Object> map) {
-        if (activeView != null) {
-            if (map.containsKey(Constants.KEY_RUM_VIEW_ID)) {
-                String viewId = HashMapUtils.getString(map, Constants.KEY_RUM_VIEW_ID);
-                if (viewId.equals(activeView.getId())) {
-                    if (map.containsKey(viewId)) {
-                        Object viewMap = map.get(viewId);
-                        if (viewMap instanceof Map) {
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> dataMap = (Map<String, Object>) viewMap;
-                            if (dataMap.containsKey(SessionReplayBridge.VIEW_RECORDS_COUNT_KEY)) {
-                                activeView.setRecordsCount(HashMapUtils.getLong(dataMap,
-                                        SessionReplayBridge.VIEW_RECORDS_COUNT_KEY));
-                            }
-                            if (dataMap.containsKey(SessionReplayBridge.HAS_REPLAY_KEY)) {
-                                boolean currentHasReplay = HashMapUtils.getBoolean(dataMap,
-                                        SessionReplayBridge.HAS_REPLAY_KEY);
-                                boolean preHasReplay = activeView.isHasReplay();
-                                if (!preHasReplay && currentHasReplay) {
-                                    String updateViewId = activeView.getId();
-                                    boolean sampledError = HashMapUtils.getBoolean(dataMap,
-                                            SessionReplayBridge.SAMPLED_ON_ERROR);
-                                    activeView.setHasReplay(!sampledError);
-                                    activeView.setSessionReplayErrorSampled(sampledError);
-                                    String attr = activeView.getAttrJsonString();
-                                    EventConsumerThreadPool.get().execute(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            FTDataStoreManager.get().updateViewExtraAttr(updateViewId, attr);
-                                        }
-                                    });
-
-                                }
-                            }
-
-                        }
-                    }
-                }
-            }
+    void onReplayStopped(String continuingExternalViewId) {
+        ActiveViewBean view = activeView;
+        if (view == null || view.isClose() || view.getId().equals(continuingExternalViewId)) return;
+        synchronized (view) {
+            if (!view.isHasReplay() && !view.isSessionReplayErrorSampled()) return;
+            // Disarm the View's error callback only. Stored error samples keep their timeline.
+            view.setSessionReplayErrorSampled(false);
+            view.setHasReplay(false);
         }
+        persistReplayState(view);
+    }
+
+    private void persistReplayState(ActiveViewBean view) {
+        String id = view.getId();
+        String attr = view.getAttrJsonString();
+        EventConsumerThreadPool.get().execute(() -> FTDataStoreManager.get().updateViewExtraAttr(id, attr));
+    }
+
+    void updateSessionViewMap(Map<String, Object> map) {
+        ActiveViewBean view = activeView;
+        if (view == null || view.isClose() || !view.getId().equals(map.get(Constants.KEY_RUM_VIEW_ID))) return;
+        Object value = map.get(view.getId());
+        if (!(value instanceof Map)) return;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> metadata = (Map<String, Object>) value;
+        if (metadata.containsKey(SessionReplayBridge.VIEW_RECORDS_COUNT_KEY)) {
+            view.setRecordsCount(HashMapUtils.getLong(metadata, SessionReplayBridge.VIEW_RECORDS_COUNT_KEY));
+        }
+        if (view.isHasReplay() || !Boolean.TRUE.equals(metadata.get(SessionReplayBridge.HAS_REPLAY_KEY))) return;
+        boolean errorSampled = HashMapUtils.getBoolean(metadata, SessionReplayBridge.SAMPLED_ON_ERROR);
+        synchronized (view) {
+            if (!errorSampled) view.setHasReplay(true);
+            view.setSessionReplayErrorSampled(errorSampled);
+        }
+        persistReplayState(view);
     }
 
     /**

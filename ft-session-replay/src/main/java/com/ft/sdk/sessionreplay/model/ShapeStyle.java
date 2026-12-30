@@ -5,7 +5,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
-import java.util.Locale;
 import java.util.Objects;
 
 public class ShapeStyle {
@@ -79,13 +78,11 @@ public class ShapeStyle {
         if (backgroundColor == null || backgroundColor.length() < 2) {
             return false;
         }
-        String alphaComponent = backgroundColor.substring(backgroundColor.length() - 2)
-                .toLowerCase(Locale.US);
-        return FULL_OPACITY_STRING_HEXA.equals(alphaComponent);
+        return backgroundColor.regionMatches(true, backgroundColor.length() - 2, FULL_OPACITY_STRING_HEXA, 0, 2);
     }
 
     public boolean isFullyOpaque() {
-        return (float) (this.opacity != null ? this.opacity : 1f) >= FULL_OPACITY_ALPHA;
+        return opacity == null || opacity.doubleValue() >= FULL_OPACITY_ALPHA;
     }
 
     @Override

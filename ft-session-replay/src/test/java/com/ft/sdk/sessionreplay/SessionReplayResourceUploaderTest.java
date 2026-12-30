@@ -228,6 +228,25 @@ public class SessionReplayResourceUploaderTest {
         assertEquals(1, callback.uploadedFileGroups.get(2).size());
     }
 
+    @Test public void largeCheckResponsePreservesOrderOfMissingFiles() throws Exception {
+        List<RawBatchEvent> input = new ArrayList<>();
+        List<RawBatchEvent> expected = new ArrayList<>();
+        com.google.gson.JsonObject content = new com.google.gson.JsonObject();
+        for (int i = 0; i < 500; i++) {
+            String name = "image-" + i + ".png";
+            RawBatchEvent event = createEvent("app-id", name);
+            input.add(event);
+            if (i % 13 == 0) expected.add(event);
+            content.addProperty(name, i % 13 != 0);
+        }
+        TestUploadCallback callback = new TestUploadCallback(
+                new UploadResult(200, "{\"content\":" + content + "}", ""),
+                new UploadResult(200, "", "id"));
+        SessionReplayResourceUploader uploader = new SessionReplayResourceUploader(new NoOpLogger(), callback);
+        assertTrue(uploader.upload(null, input, null).isSuccess());
+        assertEquals(expected, callback.uploadedFiles);
+    }
+
     private RawBatchEvent createEvent(String appId, String fileName) {
         return createEvent(appId, fileName, Collections.<String, Object>emptyMap());
     }

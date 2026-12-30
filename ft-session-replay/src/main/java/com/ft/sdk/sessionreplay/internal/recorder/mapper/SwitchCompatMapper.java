@@ -10,6 +10,7 @@ import android.util.Pair;
 import androidx.annotation.UiThread;
 import androidx.appcompat.widget.SwitchCompat;
 
+import com.ft.sdk.sessionreplay.internal.recorder.resources.ControlDrawableCopier;
 import com.ft.sdk.sessionreplay.model.ShapeStyle;
 import com.ft.sdk.sessionreplay.model.ShapeWireframe;
 import com.ft.sdk.sessionreplay.model.Wireframe;
@@ -200,6 +201,11 @@ public class SwitchCompatMapper extends CheckableWireframeMapper<SwitchCompat> {
 
 
     @Override
+    boolean supportsDrawableCapture() {
+        return getClass() == SwitchCompatMapper.class;
+    }
+
+    @Override
     protected List<Wireframe> resolveCheckable(SwitchCompat view, MappingContext mappingContext, AsyncJobStatusCallback asyncJobStatusCallback) {
         return createSwitchCompatDrawableWireFrames(view, mappingContext, asyncJobStatusCallback);
     }
@@ -243,19 +249,13 @@ public class SwitchCompatMapper extends CheckableWireframeMapper<SwitchCompat> {
         if (trackBounds == null) return null;
 
         Drawable trackDrawable = view.getTrackDrawable();
-        DrawableCopier drawableCopier = (originalDrawable, resources) -> {
-            Drawable newDrawable = originalDrawable.getConstantState().newDrawable(resources);
-            newDrawable.setState(view.getTrackDrawable().getState());
-            newDrawable.setBounds(view.getTrackDrawable().getBounds());
-            if (view.getTrackTintList() != null) {
-                newDrawable.setTintList(view.getTrackTintList());
-            }
-            return newDrawable;
-        };
+        if (trackDrawable == null || trackDrawable.getConstantState() == null) return null;
+        DrawableCopier drawableCopier = new ControlDrawableCopier(null, trackDrawable.getState(),
+                view.getTrackTintList(), trackDrawable.getBounds());
 
         return mappingContext.getImageWireframeHelper().createImageWireframeByDrawable(
                 view,
-                mapInputPrivacyToImagePrivacy(mappingContext.getTextAndInputPrivacy()),
+                controlImagePrivacy(mappingContext),
                 prevIndex + 1,
                 Utils.densityNormalized(trackBounds.getX(), mappingContext.getSystemInformation().getScreenDensity()),
                 Utils.densityNormalized(trackBounds.getY(), mappingContext.getSystemInformation().getScreenDensity()),
@@ -267,8 +267,7 @@ public class SwitchCompatMapper extends CheckableWireframeMapper<SwitchCompat> {
                 asyncJobStatusCallback,
                 null,
                 null,
-                null, null, null
-
+                null, TRACK_KEY_NAME, null
         );
     }
 
@@ -281,19 +280,13 @@ public class SwitchCompatMapper extends CheckableWireframeMapper<SwitchCompat> {
         if (thumbBounds == null) return null;
 
         Drawable thumbDrawable = view.getThumbDrawable();
-        DrawableCopier drawableCopier = (originalDrawable, resources) -> {
-            Drawable newDrawable = originalDrawable.getConstantState().newDrawable(resources);
-            newDrawable.setState(view.getThumbDrawable().getState());
-            newDrawable.setBounds(view.getThumbDrawable().getBounds());
-            if (view.getThumbTintList() != null) {
-                newDrawable.setTintList(view.getThumbTintList());
-            }
-            return newDrawable;
-        };
+        if (thumbDrawable == null || thumbDrawable.getConstantState() == null) return null;
+        DrawableCopier drawableCopier = new ControlDrawableCopier(null, thumbDrawable.getState(),
+                view.getThumbTintList(), thumbDrawable.getBounds());
 
         return mappingContext.getImageWireframeHelper().createImageWireframeByDrawable(
                 view,
-                mapInputPrivacyToImagePrivacy(mappingContext.getTextAndInputPrivacy()),
+                controlImagePrivacy(mappingContext),
                 prevIndex + 1,
                 Utils.densityNormalized(thumbBounds.getX(), mappingContext.getSystemInformation().getScreenDensity()),
                 Utils.densityNormalized(thumbBounds.getY(), mappingContext.getSystemInformation().getScreenDensity()),

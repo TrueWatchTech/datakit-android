@@ -15,5 +15,6 @@ internal data class TextLayoutInfo(
     val fontSize: Long,
     val fontFamily: FontFamily?,
     val textAlign: TextAlign? = TextAlign.Start,
-    val textOverflow: TruncationMode? = null
+    val textOverflow: TruncationMode? = null,
+    val singleLine: Boolean = false
 )

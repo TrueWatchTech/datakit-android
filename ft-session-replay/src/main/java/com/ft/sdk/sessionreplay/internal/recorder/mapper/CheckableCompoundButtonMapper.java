@@ -72,14 +72,16 @@ public abstract class CheckableCompoundButtonMapper<T extends CompoundButton> ex
             int checkableDrawableIndex = view.isChecked() ? CHECK_BOX_CHECKED_DRAWABLE_INDEX : CHECK_BOX_NOT_CHECKED_DRAWABLE_INDEX;
             Drawable buttonDrawable = view.getButtonDrawable();
             if (buttonDrawable != null && buttonDrawable.getConstantState() instanceof DrawableContainer.DrawableContainerState) {
-                return ((DrawableContainer.DrawableContainerState) buttonDrawable.getConstantState()).getChild(checkableDrawableIndex);
+                DrawableContainer.DrawableContainerState states =
+                        (DrawableContainer.DrawableContainerState) buttonDrawable.getConstantState();
+                return checkableDrawableIndex < states.getChildCount() ? states.getChild(checkableDrawableIndex) : null;
             } else {
                 logError(NULL_BUTTON_DRAWABLE_MSG, view);
                 return null;
             }
         } else {
             try {
-                return (Drawable) mButtonDrawableField.get(view);
+                return mButtonDrawableField == null ? null : (Drawable) mButtonDrawableField.get(view);
             } catch (IllegalAccessException | IllegalArgumentException e) {
                 logError(GET_DRAWABLE_FAIL_MESSAGE, e);
                 return null;

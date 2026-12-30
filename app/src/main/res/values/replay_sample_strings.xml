@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="replay_labeled_images_description">Replay shows A, B and C in place of the icons below, from left to right. The SDK does not collect these images.</string>
+    <string name="replay_image_a">Image A · Home</string>
+    <string name="replay_image_b">Image B · User</string>
+    <string name="replay_image_c">Image C · Notifications</string>
+</resources>

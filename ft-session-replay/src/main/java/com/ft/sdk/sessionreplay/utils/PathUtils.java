@@ -2,6 +2,7 @@ package com.ft.sdk.sessionreplay.utils;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -42,11 +43,19 @@ public class PathUtils {
 
         if (mutableBitmap == null) {
             mutableBitmap = bitmapWrapper.createBitmap(null, desiredWidth, desiredHeight, Bitmap.Config.ARGB_8888);
+            if (mutableBitmap == null) return null;
         }
 
-        if (mutableBitmap == null) return null;
-
-        return drawPathOntoBitmap(mutableBitmap, scaledPath, strokeWidth, checkmarkColor);
+        Bitmap result = null;
+        try {
+            // The previous owner may have drawn an opaque image or a different checkmark.
+            mutableBitmap.setHasAlpha(true);
+            mutableBitmap.eraseColor(Color.TRANSPARENT);
+            result = drawPathOntoBitmap(mutableBitmap, scaledPath, strokeWidth, checkmarkColor);
+            return result;
+        } finally {
+            if (result == null) bitmapCachesManager.putInBitmapPool(mutableBitmap);
+        }
     }
 
     private void drawPathToBitmap(int checkmarkColor, Path path, int targetStrokeWidth, Canvas canvas) {

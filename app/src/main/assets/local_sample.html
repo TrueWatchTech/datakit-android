@@ -51,11 +51,11 @@
         FT_JS_Bridge.sendEvent({})
 
         FT_JS_Bridge.sendEvent({}, function (ret, err) {
-           console.log("sendEvent call back:" + JSON.stringify(ret) + "，" + JSON.stringify(err))
+           console.log("sendEvent call back:" + JSON.stringify(ret) + ", " + JSON.stringify(err))
         })
 
         FT_JS_Bridge.addEventListener({}, function (ret, err) {
-           console.log("addEventListener call back:" + JSON.stringify(ret) + "，" + JSON.stringify(err))
+           console.log("addEventListener call back:" + JSON.stringify(ret) + ", " + JSON.stringify(err))
         })
     }
 

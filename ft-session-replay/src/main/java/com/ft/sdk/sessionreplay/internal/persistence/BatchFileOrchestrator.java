@@ -11,11 +11,13 @@ import com.ft.sdk.sessionreplay.utils.InternalLogger;
 
 import java.io.File;
 import java.io.FileFilter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -78,20 +80,69 @@ public class BatchFileOrchestrator implements FileOrchestrator {
     @WorkerThread
     @Override
     public File getReadableFile(Set<File> excludeFiles) {
-        if (!isRootDirValid()) {
-            return null;
+        return getReadableFile(excludeFiles, null, 0);
+    }
+
+    /** Only file names are retained, and only until this upload job finishes. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public static final class ReadWindow {
+        private final int limit;
+        private final ArrayDeque<File> pending = new ArrayDeque<>();
+        private File previous;
+        private long generation;
+
+        public ReadWindow(int limit) {
+            this.limit = Math.max(1, Math.min(limit, BatchProcessingLevel.HIGH.getMaxBatchesPerUploadJob()));
         }
+    }
 
-        List<File> files = listSortedBatchFiles();
-        files = deleteObsoleteFiles(files);
-        lastCleanupTimestamp = System.currentTimeMillis();
-
-        for (File file : files) {
-            if (!excludeFiles.contains(file) && !isFileRecent(file, recentReadDelayMs)) {
-                return file;
+    @WorkerThread
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public File getReadableFile(Set<File> excludeFiles, ReadWindow window, long generation) {
+        if (!isRootDirValid()) return null;
+        long now = System.currentTimeMillis();
+        long oldestAllowed = now - config.getOldFileThreshold();
+        long tooRecent = now - recentReadDelayMs;
+        if (window != null) {
+            // Re-list after a retry, clear, promotion, clock change or concurrent reader.
+            File next = window.pending.peek();
+            if (next != null && window.generation == generation && excludeFiles.isEmpty()
+                    && rootDir.equals(next.getParentFile())
+                    && !FileUtils.existsSafe(window.previous, internalLogger)
+                    && FileUtils.isFileSafe(next, internalLogger)) {
+                long timestamp = Long.parseLong(next.getName());
+                if (timestamp >= oldestAllowed && timestamp < tooRecent) {
+                    window.previous = window.pending.remove();
+                    return window.previous;
+                }
+            }
+            window.pending.clear();
+            window.generation = generation;
+        }
+        // A single read needs only the minimum. For a multi-batch upload keep at most
+        // the job limit, discarding larger names as we go instead of sorting the directory.
+        PriorityQueue<File> oldest = window == null || window.limit == 1 || !excludeFiles.isEmpty()
+                ? null : new PriorityQueue<>(window.limit, Collections.reverseOrder());
+        File first = null;
+        for (File file : listBatchFiles()) {
+            if (excludeFiles.contains(file)) continue;
+            long timestamp = Long.parseLong(file.getName());
+            if (timestamp < oldestAllowed) {
+                deleteObsoleteFile(file);
+            } else if (timestamp < tooRecent) {
+                if (oldest == null) {
+                    if (first == null || file.compareTo(first) < 0) first = file;
+                } else if (oldest.size() < window.limit || file.compareTo(oldest.peek()) < 0) {
+                    if (oldest.size() == window.limit) oldest.poll();
+                    oldest.add(file);
+                }
             }
         }
-        return null;
+        lastCleanupTimestamp = now;
+        if (oldest == null) return first;
+        while (!oldest.isEmpty()) window.pending.addFirst(oldest.remove());
+        window.previous = window.pending.pollFirst();
+        return window.previous;
     }
 
     @WorkerThread
@@ -210,7 +261,8 @@ public class BatchFileOrchestrator implements FileOrchestrator {
 
         File lastKnownFile = previousFile;
         long lastKnownFileItemCount = previousFileItemCount;
-        if (!lastKnownFile.getPath().equals(lastFile.getPath())) {
+        // Pending data can be promoted before the first direct write.
+        if (!lastFile.equals(lastKnownFile)) {
             return null;
         }
 
@@ -239,18 +291,22 @@ public class BatchFileOrchestrator implements FileOrchestrator {
         for (File file : files) {
             long fileTimestamp = Long.parseLong(file.getName());
             if (fileTimestamp < threshold) {
-                if (FileUtils.deleteSafe(file, internalLogger)) {
-                    metricsDispatcher.sendBatchDeletedMetric(file, new RemovalReason.Obsolete());
-                }
-                File metadataFile = getMetadataFile(file);
-                if (FileUtils.existsSafe(metadataFile, internalLogger)) {
-                    FileUtils.deleteSafe(metadataFile, internalLogger);
-                }
+                deleteObsoleteFile(file);
             } else {
                 validFiles.add(file);
             }
         }
         return validFiles;
+    }
+
+    private void deleteObsoleteFile(File file) {
+        if (FileUtils.deleteSafe(file, internalLogger)) {
+            metricsDispatcher.sendBatchDeletedMetric(file, new RemovalReason.Obsolete());
+        }
+        File metadataFile = getMetadataFile(file);
+        if (FileUtils.existsSafe(metadataFile, internalLogger)) {
+            FileUtils.deleteSafe(metadataFile, internalLogger);
+        }
     }
 
     private void freeSpaceIfNeeded(List<File> files) {

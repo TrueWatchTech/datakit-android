@@ -36,6 +36,13 @@ public class FTExtension {
 
     /** Wrap URL.openConnection return values. Resource collection still requires runtime opt-in. */
     public boolean instrumentHttpURLConnection = true;
+
+    /** Opt in to marking decorative Compose images in this module for Session Replay. */
+    public boolean instrumentComposeImages = false;
+
+    /** Add Replay semantics to non-image Compose controls in this module. */
+    public boolean instrumentComposeSemantics = false;
+
     /**
      * Whether to automatically upload map files
      */
@@ -128,6 +135,8 @@ public class FTExtension {
                 ", logFilePath='" + logFilePath + '\'' +
                 ", openAutoTrack=" + openAutoTrack +
                 ", instrumentHttpURLConnection=" + instrumentHttpURLConnection +
+                ", instrumentComposeImages=" + instrumentComposeImages +
+                ", instrumentComposeSemantics=" + instrumentComposeSemantics +
                 ", autoUploadMap=" + autoUploadMap +
                 ", autoUploadNativeDebugSymbol=" + autoUploadNativeDebugSymbol +
                 ", datakitUrl='" + datakitUrl + '\'' +

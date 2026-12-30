@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.LayoutDirection
+import com.ft.sdk.sessionreplay.compose.internal.reflection.MaterialControlReader
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy
 import com.ft.sdk.sessionreplay.compose.internal.data.SemanticsWireframe
 import com.ft.sdk.sessionreplay.compose.internal.data.UiContext
@@ -19,152 +21,59 @@ import com.ft.sdk.sessionreplay.compose.internal.utils.SemanticsUtils.Companion.
 import com.ft.sdk.sessionreplay.compose.internal.utils.SemanticsUtils.Companion.DEFAULT_COLOR_WHITE
 import com.ft.sdk.sessionreplay.utils.AsyncJobStatusCallback
 import com.ft.sdk.sessionreplay.utils.ColorStringFormatter
-import com.ft.sdk.sessionreplay.utils.GlobalBounds
 
 internal class SwitchSemanticsNodeMapper(
     colorStringFormatter: ColorStringFormatter,
     semanticsUtils: SemanticsUtils = SemanticsUtils(),
     private val colorUtils: ColorUtils = ColorUtils()
 ) : AbstractSemanticsNodeMapper(colorStringFormatter, semanticsUtils) {
+    private val controls = MaterialControlReader(semanticsUtils)
+
     override fun map(
         semanticsNode: SemanticsNode,
         parentContext: UiContext,
         asyncJobStatusCallback: AsyncJobStatusCallback
     ): SemanticsWireframe {
-        val modifierWireframes = resolveModifierWireframes(semanticsNode)
-        val isSwitchOn = isSwitchOn(semanticsNode)
-        val globalBounds = resolveBounds(semanticsNode)
-        val isDarkBackground =
-            parentContext.parentContentColor?.let { colorUtils.isDarkColor(it) } ?: false
-        val switchWireframes = if (isSwitchMasked(parentContext)) {
-            listOf(
-                resolveMaskedWireframes(
-                    semanticsNode = semanticsNode,
-                    globalBounds = globalBounds,
-                    wireframeIndex = 0,
-                    isDarkBackground = isDarkBackground
+        val bounds = resolveBounds(semanticsNode, parentContext)
+        val masked = parentContext.textAndInputPrivacy != TextAndInputPrivacy.MASK_SENSITIVE_INPUTS
+        val frames = if (masked) mutableListOf<Wireframe>() else resolveModifierWireframes(semanticsNode, parentContext)
+        val on = !masked && semanticsNode.config.getOrNull(SemanticsProperties.ToggleableState) == ToggleableState.On
+        val colors = if (masked) null else controls.switch(semanticsNode)
+        val trackColor = colors?.let { convertColor(it.color) }
+        val thumbColor = colors?.let { convertColor(it.thumb) }
+        val dark = parentContext.parentContentColor?.let { colorUtils.isDarkColor(it) } == true
+        val fallback = if (on != dark) DEFAULT_COLOR_BLACK else DEFAULT_COLOR_WHITE
+        val border = if (trackColor == null || thumbColor == null) {
+            ShapeBorder(if (dark) DEFAULT_COLOR_WHITE else DEFAULT_COLOR_BLACK, 1L)
+        } else {
+            null
+        }
+        val left = bounds.x + (bounds.width - TRACK_WIDTH_DP) / 2
+        val centerY = bounds.y + bounds.height / 2
+        frames.add(
+            ShapeWireframe(
+                resolveId(semanticsNode, frames.size),
+                left, centerY - TRACK_HEIGHT_DP / 2, TRACK_WIDTH_DP, TRACK_HEIGHT_DP, null,
+                ShapeStyle(trackColor ?: fallback, null, TRACK_HEIGHT_DP / 2), border
+            )
+        )
+        if (!masked) {
+            val rtl = semanticsNode.layoutInfo.layoutDirection == LayoutDirection.Rtl
+            val offset = if (on != rtl) TRACK_WIDTH_DP - THUMB_DIAMETER_DP else 0L
+            frames.add(
+                ShapeWireframe(
+                    resolveId(semanticsNode, frames.size),
+                    left + offset, centerY - THUMB_DIAMETER_DP / 2, THUMB_DIAMETER_DP, THUMB_DIAMETER_DP, null,
+                    ShapeStyle(thumbColor ?: fallback, null, THUMB_DIAMETER_DP / 2), border
                 )
             )
-        } else {
-            val trackWireframe = createTrackWireframe(
-                semanticsNode = semanticsNode,
-                globalBounds = globalBounds,
-                wireframeIndex = 0,
-                isSwitchOn = isSwitchOn,
-                isDarkBackground = isDarkBackground
-            )
-
-            val thumbWireframe = createThumbWireframe(
-                semanticsNode = semanticsNode,
-                globalBounds = globalBounds,
-                wireframeIndex = 1,
-                isSwitchOn = isSwitchOn,
-                isDarkBackground = isDarkBackground
-            )
-
-            listOfNotNull(trackWireframe, thumbWireframe)
         }
-
-        return SemanticsWireframe(
-            uiContext = null,
-            wireframes = modifierWireframes + switchWireframes
-        )
+        return SemanticsWireframe(frames, null)
     }
 
-    private fun createTrackWireframe(
-        semanticsNode: SemanticsNode,
-        globalBounds: GlobalBounds,
-        wireframeIndex: Int,
-        isSwitchOn: Boolean,
-        isDarkBackground: Boolean
-    ): Wireframe {
-        val trackColor = if (isSwitchOn != isDarkBackground) {
-            DEFAULT_COLOR_BLACK
-        } else {
-            DEFAULT_COLOR_WHITE
-        }
-
-        @Suppress("MagicNumber")
-        return ShapeWireframe(
-            resolveId(semanticsNode, wireframeIndex),
-            globalBounds.x,
-            globalBounds.y + (globalBounds.height / 4),
-            TRACK_WIDTH_DP,
-            THUMB_DIAMETER_DP.toLong() / 2,
-            null,
-            ShapeStyle(trackColor, null, CORNER_RADIUS_DP),
-            ShapeBorder(getContentColor(isDarkBackground), BORDER_WIDTH_DP)
-        )
-    }
-
-    private fun createThumbWireframe(
-        semanticsNode: SemanticsNode,
-        globalBounds: GlobalBounds,
-        wireframeIndex: Int,
-        isSwitchOn: Boolean,
-        isDarkBackground: Boolean
-    ): Wireframe {
-        val xPosition = if (!isSwitchOn) {
-            globalBounds.x
-        } else {
-            globalBounds.x + globalBounds.width - THUMB_DIAMETER_DP
-        }
-
-        @Suppress("MagicNumber")
-        val yPosition = globalBounds.y + (globalBounds.height / 4) - (THUMB_DIAMETER_DP / 4)
-
-        val thumbColor = if (isSwitchOn != isDarkBackground) {
-            DEFAULT_COLOR_BLACK
-        } else {
-            DEFAULT_COLOR_WHITE
-        }
-
-        return ShapeWireframe(
-            resolveId(semanticsNode, wireframeIndex),
-            xPosition,
-            yPosition,
-            THUMB_DIAMETER_DP.toLong(),
-            THUMB_DIAMETER_DP.toLong(),
-            null,
-            ShapeStyle(thumbColor, null, CORNER_RADIUS_DP),
-            ShapeBorder(getContentColor(isDarkBackground), BORDER_WIDTH_DP)
-        )
-    }
-
-    private fun isSwitchOn(semanticsNode: SemanticsNode): Boolean =
-        semanticsNode.config.getOrNull(SemanticsProperties.ToggleableState) == ToggleableState.On
-
-    private fun isSwitchMasked(parentContext: UiContext): Boolean =
-        parentContext.textAndInputPrivacy != TextAndInputPrivacy.MASK_SENSITIVE_INPUTS
-
-    private fun resolveMaskedWireframes(
-        semanticsNode: SemanticsNode,
-        globalBounds: GlobalBounds,
-        wireframeIndex: Int,
-        isDarkBackground: Boolean
-    ): Wireframe {
-        // TODO RUM-5118: Decide how to display masked, currently use empty track,
-        return createTrackWireframe(
-            semanticsNode = semanticsNode,
-            globalBounds = globalBounds,
-            wireframeIndex = wireframeIndex,
-            isSwitchOn = false,
-            isDarkBackground
-        )
-    }
-
-    private fun getContentColor(isDarkBackground: Boolean): String {
-        return if (isDarkBackground) {
-            DEFAULT_COLOR_WHITE
-        } else {
-            DEFAULT_COLOR_BLACK
-        }
-    }
-
-    internal companion object {
+    private companion object {
         const val TRACK_WIDTH_DP = 34L
-        const val CORNER_RADIUS_DP = 20
-        const val THUMB_DIAMETER_DP = 20
-        const val BORDER_WIDTH_DP = 1L
+        const val TRACK_HEIGHT_DP = 14L
+        const val THUMB_DIAMETER_DP = 20L
     }
 }

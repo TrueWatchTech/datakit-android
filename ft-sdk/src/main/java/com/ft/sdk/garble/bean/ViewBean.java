@@ -164,7 +164,9 @@ public class ViewBean {
 
     long recordsCount = 0;
 
-    boolean hasReplay = false;
+    // Unset for a View without Replay, false only after an explicit stop.
+    private static final String REPLAY_STOPPED = "replay_stopped";
+    volatile Boolean hasReplay;
 
     boolean sessionReplayErrorSampled = false;
 
@@ -403,7 +405,12 @@ public class ViewBean {
     }
 
     public boolean isHasReplay() {
-        return hasReplay;
+        return Boolean.TRUE.equals(hasReplay);
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public boolean isReplayStopped() {
+        return Boolean.FALSE.equals(hasReplay);
     }
 
     public void setHasReplay(boolean hasReplay) {
@@ -460,7 +467,10 @@ public class ViewBean {
         map.put(Constants.KEY_CPU_TICK_COUNT_PER_SECOND, cpuTickCount);
         map.put(Constants.KEY_MEMORY_AVG, memoryAvg);
         map.put(Constants.KEY_MEMORY_MAX, memoryMax);
-        map.put(Constants.KEY_HAS_REPLAY, hasReplay);
+        Boolean replay = hasReplay;
+        map.put(Constants.KEY_HAS_REPLAY, Boolean.TRUE.equals(replay));
+        // Older caches stored false even for Views that never recorded.
+        if (Boolean.FALSE.equals(replay)) map.put(REPLAY_STOPPED, true);
         map.put(Constants.KEY_RUM_SDK_INNER_KEY_VIEW_LONG_TASK_DURATION, longTaskDuration);
         map.put("app_state_start", appStateStart);
         map.put("app_state_process", appStateProcess);
@@ -500,7 +510,8 @@ public class ViewBean {
             this.cpuTickCountPerSecond = json.optDouble(Constants.KEY_CPU_TICK_COUNT);
             this.cpuTickCount = json.optLong(Constants.KEY_CPU_TICK_COUNT_PER_SECOND);
             this.startTimeNanoForDuration = json.optLong(Constants.KEY_RUM_SDK_INNER_KEY_START_TIME_NANO);
-            this.hasReplay = json.optBoolean(Constants.KEY_HAS_REPLAY);
+            this.hasReplay = json.optBoolean(Constants.KEY_HAS_REPLAY) ? Boolean.TRUE : null;
+            if (json.optBoolean(REPLAY_STOPPED)) this.hasReplay = false;
             this.sessionReplayErrorSampled = json.optBoolean(Constants.KEY_SAMPLED_FOR_ERROR_REPLAY);
             this.longTaskDuration = json.optLong(Constants.KEY_RUM_SDK_INNER_KEY_VIEW_LONG_TASK_DURATION);
 

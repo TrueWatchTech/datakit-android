@@ -48,24 +48,23 @@ public class BitmapPool implements Cache<String, Bitmap>, ComponentCallbacks2 {
                 String dimensionsKey = bitmapPoolHelper.generateKey(oldValue);
                 HashSet<Bitmap> bitmapGroup = bitmapsBySize.get(dimensionsKey);
 
-                bitmapPoolHelper.safeCall(() -> {
+                if (bitmapGroup != null) {
                     bitmapGroup.remove(oldValue);
-                    return null;
-                });
+                    if (bitmapGroup.isEmpty()) bitmapsBySize.remove(dimensionsKey);
+                }
 
-                bitmapPoolHelper.safeCall(() -> {
-                    usedBitmaps.remove(oldValue);
-                    return null;
-                });
-
-                oldValue.recycle();
+                // Trimming may race a worker reading pixels. A borrowed bitmap is still
+                // owned by that worker, which can return it to the pool when finished.
+                if (!usedBitmaps.remove(oldValue)) {
+                    oldValue.recycle();
+                }
             }
         };
     }
 
     @Override
     public synchronized void put(Bitmap value) {
-        if (!value.isMutable() || value.isRecycled()) {
+        if (value.isRecycled() || !value.isMutable()) {
             return;
         }
 
@@ -156,11 +155,6 @@ public class BitmapPool implements Cache<String, Bitmap>, ComponentCallbacks2 {
         int cacheIndex = bitmapIndex.incrementAndGet();
         String cacheKey = key + "-" + cacheIndex;
 
-        bitmapPoolHelper.safeCall(() -> {
-            cache.put(cacheKey, bitmap);
-            return null;
-        });
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             bitmapPoolHelper.safeCall(() -> {
                 bitmapsBySize.putIfAbsent(key, new HashSet<>());
@@ -174,6 +168,12 @@ public class BitmapPool implements Cache<String, Bitmap>, ComponentCallbacks2 {
 
         bitmapPoolHelper.safeCall(() -> {
             bitmapsBySize.get(key).add(bitmap);
+            return null;
+        });
+
+        // An oversized entry can be evicted synchronously. Index it before entryRemoved runs.
+        bitmapPoolHelper.safeCall(() -> {
+            cache.put(cacheKey, bitmap);
             return null;
         });
     }

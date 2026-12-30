@@ -1,5 +1,9 @@
 package com.ft.plugin.garble;
 
+/**
+ * Configures mapping files and native debug symbols for one product flavor in {@code prodFlavors}.
+ * Flavor settings take precedence over the defaults in {@link FTExtension}.
+ */
 public class ProductFlavorModel {
 
     /**
@@ -47,49 +51,64 @@ public class ProductFlavorModel {
         this.name = name;
     }
 
+    /** Returns the flavor name used to select these settings for a release variant. */
     public String getName() {
         return name;
     }
 
+    /** Returns whether to include the obfuscation mapping file in the upload archive. */
     public Boolean isAutoUploadMap() {
         return autoUploadMap;
     }
 
+    /** Returns whether to collect native debug symbols for the upload archive. */
     public Boolean isAutoUploadNativeDebugSymbol() {
         return autoUploadNativeDebugSymbol;
     }
 
+    /** Returns the DataKit base URL for source map uploads. */
     public String getDatakitUrl() {
         return datakitUrl;
     }
 
 
+    /** Returns the DataWay token for the workspace receiving the source map. */
     public String getDatawayToken() {
         return datawayToken;
     }
 
+    /** Returns the RUM application ID associated with the source map. */
     public String getAppId() {
         return appId;
     }
 
+    /** Returns the application environment sent with the source map. */
     public String getEnv() {
         return env;
     }
 
     private String nativeLibPath = "";
 
+    /** Returns the directory to search for native libraries when collecting debug symbols. */
     public String getNativeLibPath() {
         return nativeLibPath;
     }
 
+    /** Returns the output path of the source map archive, or null before the path is assigned. */
     public String getZipPath() {
         return zipPath;
     }
 
+    /**
+     * Sets the output path used by the packaging and upload tasks.
+     *
+     * @param zipPath path to the source map ZIP file
+     */
     public void setZipPath(String zipPath) {
         this.zipPath = zipPath;
     }
 
+    /** Returns whether to generate the source map archive without automatically uploading it. */
     public Boolean isGenerateSourceMapOnly() {
         return generateSourceMapOnly;
     }

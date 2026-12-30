@@ -18,7 +18,7 @@ public class ResourcesLRUCache implements Cache<String, byte[]>, ComponentCallba
     private final InvocationUtils invocationUtils;
     private final LruCache<String, byte[]> cache;
 
-    private static final int MAX_CACHE_MEMORY_SIZE_BYTES = 4 * 1024 * 1024; // 4MB
+    static final int MAX_CACHE_MEMORY_SIZE_BYTES = 4 * 1024 * 1024; // 4MB
 
     private static final String FAILURE_MSG_EVICT_CACHE_CONTENTS = "Failed to evict cache entries";
     private static final String FAILURE_MSG_PUT_CACHE = "Failed to put item in cache";

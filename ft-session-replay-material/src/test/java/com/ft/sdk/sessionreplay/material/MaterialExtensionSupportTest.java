@@ -3,6 +3,7 @@ package com.ft.sdk.sessionreplay.material;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.widget.Button;
 import android.widget.FrameLayout;
 
 import androidx.test.core.app.ApplicationProvider;
@@ -14,8 +15,11 @@ import com.ft.sdk.sessionreplay.material.internal.MaterialDrawableToColorMapper;
 import com.ft.sdk.sessionreplay.material.internal.MaterialOptionSelectorDetector;
 import com.ft.sdk.sessionreplay.material.internal.SliderWireframeMapper;
 import com.ft.sdk.sessionreplay.material.internal.TabWireframeMapper;
+import com.ft.sdk.sessionreplay.recorder.mapper.TextViewMapper;
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.shape.MaterialShapeDrawable;
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.android.material.slider.Slider;
 import com.google.android.material.tabs.TabLayout;
 
@@ -40,7 +44,7 @@ public class MaterialExtensionSupportTest {
 
         List<MapperTypeWrapper<?>> mappers = support.getCustomViewMappers();
 
-        assertEquals(4, mappers.size());
+        assertEquals(6, mappers.size());
         assertEquals(Slider.class, mappers.get(0).getType());
         assertTrue(mappers.get(0).getMapper() instanceof SliderWireframeMapper);
         assertEquals(TabLayout.TabView.class, mappers.get(1).getType());
@@ -49,6 +53,23 @@ public class MaterialExtensionSupportTest {
         assertTrue(mappers.get(2).getMapper() instanceof CardWireframeMapper);
         assertEquals(Chip.class, mappers.get(3).getType());
         assertTrue(mappers.get(3).getMapper() instanceof ChipWireframeMapper);
+        assertEquals(FloatingActionButton.class, mappers.get(5).getType());
+        assertFalse(mappers.get(5).supportsView(new android.widget.ImageView(ApplicationProvider.getApplicationContext())));
+    }
+
+    @Test
+    public void materialButtonSkipsFallbackBorderWithoutInterceptingPlainButtons() {
+        Button plain = new Button(ApplicationProvider.getApplicationContext());
+        MapperTypeWrapper<?> material = null;
+        for (MapperTypeWrapper<?> wrapper : new MaterialExtensionSupport().getCustomViewMappers()) {
+            assertFalse(wrapper.supportsView(plain));
+            if (wrapper.getType() == MaterialButton.class) {
+                material = wrapper;
+            }
+        }
+        assertNotNull(material);
+        // ButtonMapper also extends TextViewMapper, but adds a fallback border.
+        assertEquals(TextViewMapper.class, material.getMapper().getClass());
     }
 
     @Test

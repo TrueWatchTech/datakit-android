@@ -81,6 +81,66 @@ public class RUMViewTimingIntegrationTest {
         FTMonitorManager.release();
     }
 
+    @Test public void anOlderActiveWriteCannotOverwriteFinalData() throws Exception {
+        rum.startView("short");
+        String id = active().getId();
+        while (!events.isEmpty()) events.removeFirst().run();
+        assertEquals(1, data.size());
+        rum.stopView();
+        while (!events.isEmpty()) events.removeFirst().run();
+        // Simulate another data worker taking the final snapshot first.
+        while (!data.isEmpty()) data.removeLast().run();
+        List<SyncData> queued = store.queryDataByDataByTypeLimit(10, DataType.RUM_APP);
+        assertEquals(1, queued.size());
+        String record = queued.get(0).getDataString();
+        assertTrue(record.contains("view_id=" + id));
+        assertTrue("closed View must be the last stored version", record.contains("is_active=false"));
+    }
+
+    @Test public void stopInTheSameMillisecondEmitsTheFinalViewWithoutReplay() throws Exception {
+        checkFinalView(false);
+    }
+
+    @Test public void lateActiveWriteCannotAcknowledgeTheClosedView() throws Exception {
+        checkFinalView(true);
+    }
+
+    private void checkFinalView(boolean delayActiveWrite) throws Exception {
+        FTFileDataStore fixedTime = new FTFileDataStore(new FTFileStorePaths(folder.newFolder())) {
+            @Override public void updateActiveViewUploadTime(String viewId, long dateTime) {
+                super.updateActiveViewUploadTime(viewId, 100);
+            }
+
+            @Override public void updateViewUpdateTime(String viewId, long dateTime) {
+                super.updateViewUpdateTime(viewId, 100);
+                // Complete the queued active write after close but before the next summary query.
+                if (delayActiveWrite) data.removeFirst().run();
+            }
+        };
+        swap(FTDataStoreManager.class, null, "dataStore", fixedTime);
+        rum.startView("short");
+        String id = active().getId();
+        if (delayActiveWrite) {
+            while (!events.isEmpty()) events.removeFirst().run();
+            assertEquals(1, data.size());
+            assertFalse(views.containsKey(id));
+        } else {
+            drainQueues();
+            assertEquals(true, views.get(id).get("is_active"));
+        }
+
+        rum.stopView();
+        drainQueues();
+
+        assertEquals(false, views.get(id).get("is_active"));
+        List<SyncData> queued = fixedTime.queryDataByDataByTypeLimit(10, DataType.RUM_APP);
+        assertEquals(1, queued.size());
+        String record = queued.get(0).getDataString();
+        assertTrue(record.contains("view_id=" + id));
+        assertTrue(record.contains("is_active=false"));
+        assertTrue(fixedTime.querySumView(0, true).isEmpty());
+    }
+
     @Test public void networkWaitsForAcceptedWritesAndSurvivesAttributeRoundTrip() throws Exception {
         rum.startView("first");
         ActiveViewBean view = active();

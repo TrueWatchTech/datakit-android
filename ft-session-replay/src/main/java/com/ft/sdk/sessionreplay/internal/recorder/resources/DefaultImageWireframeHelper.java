@@ -41,6 +41,10 @@ import java.util.List;
 
 public class DefaultImageWireframeHelper implements ImageWireframeHelper {
 
+    // Checked by Compose across AAR versions. Older helpers require a caller-owned snapshot.
+    @androidx.annotation.Keep
+    static final boolean CAPTURES_BITMAP_BEFORE_RETURN = true;
+
     private static final String TAG = "DefaultImageWireframeHe";
     private final InternalLogger logger;
     private final ResourceResolver resourceResolver;

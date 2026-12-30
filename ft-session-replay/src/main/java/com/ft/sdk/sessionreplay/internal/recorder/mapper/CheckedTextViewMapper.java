@@ -64,7 +64,8 @@ public class CheckedTextViewMapper extends CheckableTextViewMapper<CheckedTextVi
 
         Drawable.ConstantState constantState = (view.getCheckMarkDrawable() != null) ? view.getCheckMarkDrawable().getConstantState() : null;
         if (constantState instanceof DrawableContainer.DrawableContainerState) {
-            return ((DrawableContainer.DrawableContainerState) constantState).getChild(checkableDrawableIndex);
+            DrawableContainer.DrawableContainerState states = (DrawableContainer.DrawableContainerState) constantState;
+            return checkableDrawableIndex < states.getChildCount() ? states.getChild(checkableDrawableIndex) : null;
         }
         return null;
     }

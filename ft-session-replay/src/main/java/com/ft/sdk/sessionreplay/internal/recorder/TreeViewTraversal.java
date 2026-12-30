@@ -54,12 +54,17 @@ public class TreeViewTraversal {
         this.hiddenViewMapper = hiddenViewMapper;
     }
 
-    @SuppressWarnings("ReturnCount")
     @UiThread
     public TraversedTreeView traverse(
             View view,
             MappingContext mappingContext,
             RecordedDataQueueRefs recordedDataQueueRefs) {
+        return traverse(view, mappingContext, recordedDataQueueRefs, null);
+    }
+
+    @UiThread
+    TraversedTreeView traverse(View view, MappingContext mappingContext,
+                               RecordedDataQueueRefs recordedDataQueueRefs, PermanentIdResolver ids) {
         if (viewUtilsInternal.isNotVisible(view) ||
                 viewUtilsInternal.isSystemNoise(view)) {
             return new TraversedTreeView(new ArrayList<>(), TraversalStrategy.STOP_AND_DROP_NODE);
@@ -103,16 +108,16 @@ public class TreeViewTraversal {
         }
         List<Wireframe> resolvedWireframes = mapper.map(view, mappingContext, jobStatusCallback, internalLogger);
         if (mappingContext.isHeatMapEnabled()) {
-            attachPermanentId(view, resolvedWireframes);
+            attachPermanentId(view, resolvedWireframes, ids);
         }
         return new TraversedTreeView(resolvedWireframes, traversalStrategy);
     }
 
-    private void attachPermanentId(View view, List<Wireframe> wireframes) {
+    private void attachPermanentId(View view, List<Wireframe> wireframes, PermanentIdResolver ids) {
         if (wireframes == null || wireframes.isEmpty()) {
             return;
         }
-        String permanentId = PermanentIdResolver.resolve(view);
+        String permanentId = ids == null ? PermanentIdResolver.standalone(view) : ids.resolve(view);
         if (permanentId == null || permanentId.length() == 0) {
             return;
         }

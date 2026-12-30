@@ -9,6 +9,7 @@ public class SamplingRateConfigTest {
         Assert.assertEquals(100f, new FTRUMConfig().getSessionSamplingRate(), 0f);
         Assert.assertEquals(100f, new FTLoggerConfig().getLogSamplingRate(), 0f);
         Assert.assertEquals(100f, new FTTraceConfig().getTraceSamplingRate(), 0f);
+        Assert.assertEquals(100f, new FTMetricsConfig().getMetricsSamplingRate(), 0f);
         Assert.assertEquals(20f, new FTRUMConfig().setSamplingRate(.2f).getSessionSamplingRate(), .0001f);
         Assert.assertEquals(20f, new FTLoggerConfig().setSamplingRate(.2f).getLogSamplingRate(), .0001f);
         Assert.assertEquals(1f, new FTTraceConfig().setSamplingRate(1f).getSamplingRate(), 0f);
@@ -16,6 +17,8 @@ public class SamplingRateConfigTest {
 
     @Test public void percentagesKeepFractionsAndExplicitZeroInEitherOrder() {
         for (float value : new float[]{0f, .1f, 1f, 20f, 99.9f, 100f}) {
+            Assert.assertEquals(value, new FTMetricsConfig().setMetricsSamplingRate(value)
+                    .getMetricsSamplingRate(), 0f);
             Assert.assertEquals(value / 100f, new FTRUMConfig().setSamplingRate(1f)
                     .setSessionSamplingRate(value).getSamplingRate(), 0f);
             Assert.assertEquals(value / 100f, new FTRUMConfig().setSessionSamplingRate(value)
@@ -67,10 +70,12 @@ public class SamplingRateConfigTest {
     }
 
     @Test public void invalidPercentagesDoNotChangeThePreviousValue() {
+        FTMetricsConfig metrics = new FTMetricsConfig().setMetricsSamplingRate(20f);
         FTRUMConfig rum = new FTRUMConfig().setSessionSamplingRate(20f);
         FTLoggerConfig log = new FTLoggerConfig().setLogSamplingRate(20f);
         FTTraceConfig trace = new FTTraceConfig().setTraceSamplingRate(20f);
         for (float value : new float[]{-1f, 101f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            Assert.assertThrows(IllegalArgumentException.class, () -> metrics.setMetricsSamplingRate(value));
             Assert.assertThrows(IllegalArgumentException.class, () -> rum.setSessionSamplingRate(value));
             Assert.assertThrows(IllegalArgumentException.class, () -> log.setLogSamplingRate(value));
             Assert.assertThrows(IllegalArgumentException.class, () -> trace.setTraceSamplingRate(value));
@@ -78,5 +83,6 @@ public class SamplingRateConfigTest {
         Assert.assertEquals(20f, rum.getSessionSamplingRate(), .0001f);
         Assert.assertEquals(20f, log.getLogSamplingRate(), .0001f);
         Assert.assertEquals(20f, trace.getTraceSamplingRate(), .0001f);
+        Assert.assertEquals(20f, metrics.getMetricsSamplingRate(), 0f);
     }
 }

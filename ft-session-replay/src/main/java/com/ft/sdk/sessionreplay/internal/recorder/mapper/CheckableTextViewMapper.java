@@ -5,10 +5,13 @@ import static com.ft.sdk.sessionreplay.internal.recorder.mapper.ImageViewMapper.
 
 import android.graphics.drawable.Drawable;
 import android.widget.Checkable;
+import android.widget.CheckedTextView;
+import android.widget.CompoundButton;
 import android.widget.TextView;
 
 import androidx.annotation.UiThread;
 
+import com.ft.sdk.sessionreplay.internal.recorder.resources.ControlDrawableCopier;
 import com.ft.sdk.sessionreplay.model.ShapeBorder;
 import com.ft.sdk.sessionreplay.model.ShapeStyle;
 import com.ft.sdk.sessionreplay.model.ShapeWireframe;
@@ -25,6 +28,7 @@ import com.ft.sdk.sessionreplay.utils.InternalLogger;
 import com.ft.sdk.sessionreplay.utils.ViewBoundsResolver;
 import com.ft.sdk.sessionreplay.utils.ViewIdentifierResolver;
 
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.List;
 
@@ -54,6 +58,12 @@ public abstract class CheckableTextViewMapper<T extends TextView & Checkable> ex
         return textWireframeMapper.map(view, mappingContext, asyncJobStatusCallback, internalLogger);
     }
 
+    @Override
+    boolean supportsDrawableCapture() {
+        return getClass() == CheckBoxMapper.class || getClass() == RadioButtonMapper.class
+                || getClass() == CheckedTextViewMapper.class;
+    }
+
     @UiThread
     @Override
     public List<Wireframe> resolveCheckable(
@@ -61,8 +71,8 @@ public abstract class CheckableTextViewMapper<T extends TextView & Checkable> ex
             MappingContext mappingContext,
             AsyncJobStatusCallback asyncJobStatusCallback
     ) {
-        return Collections.singletonList(createCheckableDrawableWireFrames(view,
-                mappingContext, asyncJobStatusCallback));
+        Wireframe icon = createCheckableDrawableWireFrames(view, mappingContext, asyncJobStatusCallback);
+        return icon == null ? Collections.emptyList() : Collections.singletonList(icon);
     }
 
     @UiThread
@@ -132,7 +142,7 @@ public abstract class CheckableTextViewMapper<T extends TextView & Checkable> ex
         ShapeBorder shapeBorder = resolveNotCheckedShapeBorder(view, checkBoxColor);
         ShapeStyle shapeStyle = resolveNotCheckedShapeStyle(view, checkBoxColor);
 
-        return List.of(
+        return Collections.singletonList(
                 new ShapeWireframe(
                         checkableId,
                         checkBoxBounds.getX(),
@@ -156,14 +166,15 @@ public abstract class CheckableTextViewMapper<T extends TextView & Checkable> ex
             AsyncJobStatusCallback asyncJobStatusCallback
     ) {
         Drawable drawable = getCheckableDrawable(view);
-        if (drawable == null) return null;
+        if (drawable == null || drawable.getIntrinsicWidth() <= 0 || drawable.getIntrinsicHeight() <= 0
+                || drawable.getConstantState() == null) return null;
 
         GlobalBounds checkBoxBounds = resolveCheckableBounds(view, mappingContext.getSystemInformation().getScreenDensity());
-        DrawableCopier drawableCopier = (src, dest) -> cloneCheckableDrawable(view, drawable);
+        DrawableCopier drawableCopier = captureCopier(view, drawable);
 
         return mappingContext.getImageWireframeHelper().createImageWireframeByDrawable(
                 view,
-                mapInputPrivacyToImagePrivacy(mappingContext.getTextAndInputPrivacy()),
+                controlImagePrivacy(mappingContext),
                 0,
                 checkBoxBounds.getX(),
                 checkBoxBounds.getY(),
@@ -191,6 +202,25 @@ public abstract class CheckableTextViewMapper<T extends TextView & Checkable> ex
         return new ShapeBorder(checkBoxColor, CHECKABLE_BORDER_WIDTH);
     }
 
+
+    private DrawableCopier captureCopier(T view, Drawable drawable) {
+        if (getClass() == CheckBoxMapper.class || getClass() == RadioButtonMapper.class) {
+            return new ControlDrawableCopier(drawable, view.getDrawableState(),
+                    ((CompoundButton) view).getButtonTintList(), null);
+        }
+        if (getClass() == CheckedTextViewMapper.class) {
+            return new ControlDrawableCopier(drawable, view.getDrawableState(),
+                    ((CheckedTextView) view).getCheckMarkTintList(), null);
+        }
+        // Preserve overridden copy behavior for custom mappers without pinning the view.
+        WeakReference<T> owner = new WeakReference<>(view);
+        WeakReference<Drawable> input = new WeakReference<>(drawable);
+        return (src, dest) -> {
+            T target = owner.get();
+            Drawable original = input.get();
+            return target == null || original == null ? null : cloneCheckableDrawable(target, original);
+        };
+    }
 
     public abstract Drawable cloneCheckableDrawable(T view, Drawable drawable);
 

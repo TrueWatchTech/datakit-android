@@ -48,9 +48,11 @@ public final class FTURLConnectionInstrumentation {
         }
         try {
             synchronized (FTURLConnectionResourceReporter.LOCK) {
-                if (!enabled(connection.getURL()) || isExcludedAdapter(connection.getClass())) {
+                if (!enabled(connection.getURL())) {
+                    FTURLConnectionResourceReporter.noteSkippedConnection(connection.getClass());
                     return connection;
                 }
+                if (isExcludedAdapter(connection.getClass())) return connection;
                 Iterator<Entry> iterator = CONNECTIONS.iterator();
                 while (iterator.hasNext()) {
                     Entry entry = iterator.next();
@@ -87,10 +89,14 @@ public final class FTURLConnectionInstrumentation {
     static boolean enabled(URL url) {
         if (!FTURLConnectionResourceReporter.isAccepting() || !FTSdk.checkInstallState() || !FTRUMConfigManager.get().isRumEnable()) return false;
         FTRUMConfig config = FTRUMConfigManager.get().getConfig();
-        if (!config.isEnableTraceUserResource() || !config.isEnableHttpURLConnectionResource()) return false;
+        if (!resourceCollectionEnabled(config)) return false;
         FTHttpConfigManager http = FTHttpConfigManager.get();
         return !underEndpoint(url, http.getDatakitUrl()) && !underEndpoint(url, http.getDatawayUrl())
                 && !config.getResourceUrlHandler().isInTakeUrl(url.toString());
+    }
+
+    static boolean resourceCollectionEnabled(FTRUMConfig config) {
+        return config.isEnableTraceUserResource() && config.isEnableHttpURLConnectionResource();
     }
 
     private static boolean underEndpoint(URL url, String endpoint) {

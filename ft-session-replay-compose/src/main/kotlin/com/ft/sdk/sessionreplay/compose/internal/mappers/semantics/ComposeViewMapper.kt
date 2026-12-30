@@ -38,12 +38,11 @@ internal class ComposeViewMapper(
         asyncJobStatusCallback: AsyncJobStatusCallback,
         internalLogger: InternalLogger
     ): List<Wireframe> {
-        val density =
-            mappingContext.systemInformation.screenDensity.let { if (it == 0.0f) 1.0f else it }
         return semanticsUtils.findRootSemanticsNode(view)?.let { node ->
             rootSemanticsNodeMapper.createComposeWireframes(
                 node,
-                density,
+                // Semantics are relative to the child inside any ComposeView padding.
+                view.getChildAt(0) ?: view,
                 mappingContext,
                 asyncJobStatusCallback
             )

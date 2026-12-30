@@ -2,33 +2,39 @@ package com.ft.sdk.sessionreplay.internal.net;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
 
 public class BytesCompressor {
 
     public byte[] compressBytes(byte[] uncompressedData) throws IOException {
+        return compress(out -> out.write(uncompressedData)).bytes;
+    }
+
+    public interface PayloadWriter {
+        void write(OutputStream stream) throws IOException;
+    }
+
+    public static final class CompressedData {
+        public final byte[] bytes;
+        public final long rawSize;
+
+        private CompressedData(byte[] bytes, long rawSize) {
+            this.bytes = bytes;
+            this.rawSize = rawSize;
+        }
+    }
+
+    /** Keep each zlib payload joinable by ending on a byte boundary before the final block. */
+    public CompressedData compress(PayloadWriter source) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
         Deflater deflater = new Deflater(COMPRESSION_LEVEL);
-        try {
-            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-            byte[] buffer = new byte[1024];
-            deflater.setInput(uncompressedData);
-
-            // Replay segments must end on a byte boundary so their deflate blocks can
-            // be joined after removing each segment's zlib header and final trailer.
-            int count;
-            do {
-                count = deflater.deflate(buffer, 0, buffer.length, Deflater.SYNC_FLUSH);
-                outputStream.write(buffer, 0, count);
-            } while (count == buffer.length);
-
-            // Finish the same stream: an empty final block and this payload's checksum.
-            // Resetting here would append a second zlib stream and break segment joins.
-            deflater.finish();
-            while (!deflater.finished()) {
-                count = deflater.deflate(buffer);
-                outputStream.write(buffer, 0, count);
-            }
-            return outputStream.toByteArray();
+        try (DeflaterOutputStream stream = new DeflaterOutputStream(output, deflater, 8192, true)) {
+            source.write(stream);
+            stream.flush(); // SYNC_FLUSH, without resetting the checksum.
+            stream.finish();
+            return new CompressedData(output.toByteArray(), deflater.getBytesRead());
         } finally {
             deflater.end();
         }

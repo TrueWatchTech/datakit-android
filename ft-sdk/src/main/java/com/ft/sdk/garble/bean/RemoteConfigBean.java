@@ -8,54 +8,93 @@ import org.json.JSONObject;
 
 import java.util.Arrays;
 
+/**
+ * Holds the SDK settings parsed from the {@code content} object of a remote configuration.
+ * Each setting is optional. A null value means the bean supplies no override for that setting.
+ * <p>
+ * Use {@link com.ft.sdk.FTRemoteConfigManager.FetchResult#onConfigSuccessFetched(RemoteConfigBean, String)}
+ * to adjust the settings before the SDK caches and applies them. Some settings take effect
+ * only when the corresponding SDK feature is initialized.
+ */
 public class RemoteConfigBean {
     private static final String TAG = Constants.LOG_TAG_PREFIX + "RemoteConfigBean";
+    /** Key for the service name attached to SDK data. */
     public static final String KEY_SERVICE_NAME = "serviceName";
+    /** Key for automatic upload of locally cached data. */
     public static final String KEY_AUTO_SYNC = "autoSync";
+    /** Key for deflate compression of SDK upload requests. */
     public static final String KEY_COMPRESS_INTAKE_REQUESTS = "compressIntakeRequests";
+    /** Key for the number of rows in each upload batch. */
     public static final String KEY_SYNC_PAGE_SIZE = "syncPageSize";
+    /** Key for the delay in milliseconds between upload batches. */
     public static final String KEY_SYNC_SLEEP_TIME = "syncSleepTime";
     /** @deprecated Use KEY_SESSION_SAMPLING_RATE (percentage). */
     @Deprecated
     public static final String KEY_RUM_SAMPLE_RATE = "rumSampleRate";
+    /** Key for the percentage of RUM sessions to collect, in [0, 100]. */
     public static final String KEY_SESSION_SAMPLING_RATE = "sessionSamplingRate";
     /** @deprecated Use KEY_SESSION_ON_ERROR_SAMPLING_RATE (percentage). */
     @Deprecated
     public static final String KEY_RUM_SESSION_ON_ERROR_SAMPLE_RATE = "rumSessionOnErrorSampleRate";
+    /** Key for the RUM error-session sampling percentage, in [0, 100]. */
     public static final String KEY_SESSION_ON_ERROR_SAMPLING_RATE = "sessionOnErrorSamplingRate";
+    /** Key for automatic RUM Action tracking. */
     public static final String KEY_RUM_ENABLE_TRACE_USER_ACTION = "rumEnableTraceUserAction";
+    /** Key for automatic RUM View tracking. */
     public static final String KEY_RUM_ENABLE_TRACE_USER_VIEW = "rumEnableTraceUserView";
+    /** Key for automatic RUM Resource tracking. */
     public static final String KEY_RUM_ENABLE_TRACE_USER_RESOURCE = "rumEnableTraceUserResource";
+    /** Key for collecting the host IP address of a RUM Resource. */
     public static final String KEY_RUM_ENABLE_RESOURCE_HOST_IP = "rumEnableResourceHostIP";
+    /** Key for UI block detection. */
     public static final String KEY_RUM_ENABLE_TRACK_APP_UIBLOCK = "rumEnableTrackAppUIBlock";
+    /** Key for the UI block threshold in milliseconds. */
     public static final String KEY_RUM_BLOCK_DURATION_MS = "rumBlockDurationMs";
+    /** Key for automatic crash reporting. */
     public static final String KEY_RUM_ENABLE_TRACK_APP_CRASH = "rumEnableTrackAppCrash";
+    /** Key for automatic Application Not Responding (ANR) reporting. */
     public static final String KEY_RUM_ENABLE_TRACK_APP_ANR = "rumEnableTrackAppANR";
+    /** Key for collecting RUM events from WebViews. */
     public static final String KEY_RUM_ENABLE_TRACE_WEB_VIEW = "rumEnableTraceWebView";
+    /** Key for the WebView hosts allowed to use the Browser SDK bridge. */
     public static final String KEY_RUM_ALLOW_WEB_VIEW_HOST = "rumAllowWebViewHost";
     /** @deprecated Use KEY_LOG_SAMPLING_RATE (percentage). */
     @Deprecated
     public static final String KEY_LOG_SAMPLE_RATE = "logSampleRate";
+    /** Key for the log sampling percentage, in [0, 100]. */
     public static final String KEY_LOG_SAMPLING_RATE = "logSamplingRate";
+    /** Key for the list of log statuses eligible for collection. */
     public static final String KEY_LOG_LEVEL_FILTERS = "logLevelFilters";
+    /** Key for collecting custom logs submitted through {@code FTLogger}. */
     public static final String KEY_LOG_ENABLE_CUSTOM_LOG = "logEnableCustomLog";
+    /** Key for collecting Android console logs instrumented by the Gradle plugin. */
     public static final String KEY_LOG_ENABLE_CONSOLE_LOG = "logEnableConsoleLog";
+    /** Key for collecting Browser SDK logs through the WebView bridge. */
     public static final String KEY_LOG_ENABLE_WEB_VIEW_LOG = "logEnableWebViewLog";
+    /** Key for the default sampling percentage of custom metric points, in [0, 100]. */
+    public static final String KEY_METRICS_SAMPLING_RATE = "metricsSamplingRate";
     /** @deprecated Use KEY_TRACE_SAMPLING_RATE (percentage). */
     @Deprecated
     public static final String KEY_TRACE_SAMPLE_RATE = "traceSampleRate";
+    /** Key for the trace sampling percentage, in [0, 100]. */
     public static final String KEY_TRACE_SAMPLING_RATE = "traceSamplingRate";
+    /** Key for automatic injection of trace headers into outgoing requests. */
     public static final String KEY_TRACE_ENABLE_AUTO_TRACE = "traceEnableAutoTrace";
+    /** Key for the trace propagation format specified by {@link com.ft.sdk.TraceType#value()}. */
     public static final String KEY_TRACE_TYPE = "traceType";
     /** @deprecated Use KEY_SESSION_REPLAY_SAMPLING_RATE (percentage). */
     @Deprecated
     public static final String KEY_SESSION_REPLAY_SAMPLE_RATE = "sessionReplaySampleRate";
+    /** Key for the Session Replay sampling percentage, in [0, 100]. */
     public static final String KEY_SESSION_REPLAY_SAMPLING_RATE = "sessionReplaySamplingRate";
     /** @deprecated Use KEY_SESSION_REPLAY_ON_ERROR_SAMPLING_RATE (percentage). */
     @Deprecated
     public static final String KEY_SESSION_REPLAY_ON_ERROR_SAMPLE_RATE = "sessionReplayOnErrorSampleRate";
+    /** Key for the Session Replay sampling percentage on error, in [0, 100]. */
     public static final String KEY_SESSION_REPLAY_ON_ERROR_SAMPLING_RATE = "sessionReplayOnErrorSamplingRate";
+    /** Key for the application environment attached to SDK data. */
     public static final String KEY_ENV = "env";
+    /** Top-level key for the response checksum used to detect configuration changes. */
     public static final String KEY_MD5 = "md5";
 
     private String env;
@@ -87,6 +126,8 @@ public class RemoteConfigBean {
     private Boolean logEnableConsoleLog;
     private Boolean logEnableWebViewLog;
 
+    private Float metricsSamplingRate;
+
     private Float traceSampleRate;
     private boolean traceSampleRatePercentageSet;
     private Boolean traceEnableAutoTrace;
@@ -103,6 +144,12 @@ public class RemoteConfigBean {
     private RemoteConfigBean() {
     }
 
+    /**
+     * Parses SDK settings and the optional response checksum from a remote configuration.
+     *
+     * @param json JSON object containing a {@code content} object and an optional {@code md5} string
+     * @return a configuration bean even if parsing fails. Check {@link #isValid()} before use.
+     */
     public static RemoteConfigBean buildFromConfigJson(String json) {
         RemoteConfigBean bean = new RemoteConfigBean();
         bean.parse(json);
@@ -137,19 +184,22 @@ public class RemoteConfigBean {
         return obj.has(key) && obj.opt(key) instanceof String;
     }
 
+    private Double parseSamplingPercentage(JSONObject content, String key) {
+        if (!content.has(key)) return null;
+        Object value = content.opt(key);
+        if (value instanceof Number) {
+            double percentage = ((Number) value).doubleValue();
+            if (percentage >= 0d && percentage <= 100d) return percentage;
+        }
+        LogUtils.e(TAG, key + " must be a finite number in [0, 100]; ignoring update");
+        return null;
+    }
+
     private Float parseSamplingRate(JSONObject content, String percentageKey, String legacyKey) {
         if (content.has(percentageKey)) {
-            Object value = content.opt(percentageKey);
-            if (value instanceof Number) {
-                double percentage = ((Number) value).doubleValue();
-                if (!Double.isNaN(percentage) && !Double.isInfinite(percentage)
-                        && percentage >= 0d && percentage <= 100d) {
-                    return (float) (percentage / 100d);
-                }
-            }
-            LogUtils.e(TAG, percentageKey + " must be a finite number in [0, 100]; ignoring update");
             // An invalid new key must not silently fall back to a conflicting legacy key.
-            return null;
+            Double percentage = parseSamplingPercentage(content, percentageKey);
+            return percentage == null ? null : (float) (percentage / 100d);
         }
         // Preserve the parsing behavior of released 0..1 configuration keys.
         return isNumber(content, legacyKey) ? (float) content.optDouble(legacyKey) : null;
@@ -208,6 +258,8 @@ public class RemoteConfigBean {
             }
 
             logSampleRate = parseSamplingRate(content, KEY_LOG_SAMPLING_RATE, KEY_LOG_SAMPLE_RATE);
+            Double metricsPercentage = parseSamplingPercentage(content, KEY_METRICS_SAMPLING_RATE);
+            metricsSamplingRate = metricsPercentage == null ? null : metricsPercentage.floatValue();
 
             Object logFilterObj = content.opt(KEY_LOG_LEVEL_FILTERS);
             if (logFilterObj instanceof String) {
@@ -245,26 +297,32 @@ public class RemoteConfigBean {
         }
     }
 
+    /** Returns the application environment to use at SDK initialization, or null if unset. */
     public String getEnv() {
         return env;
     }
 
+    /** Returns the service name to use at SDK initialization, or null if unset. */
     public String getServiceName() {
         return serviceName;
     }
 
+    /** Returns whether to upload cached data automatically, or null if unset. */
     public Boolean getAutoSync() {
         return autoSync;
     }
 
+    /** Returns whether to use deflate compression for SDK uploads, or null if unset. */
     public Boolean getCompressIntakeRequests() {
         return compressIntakeRequests;
     }
 
+    /** Returns the requested number of rows per upload batch, or null if unset. */
     public Integer getSyncPageSize() {
         return syncPageSize;
     }
 
+    /** Returns the delay between upload batches in milliseconds, or null if unset. */
     public Integer getSyncSleepTime() {
         return syncSleepTime;
     }
@@ -286,34 +344,45 @@ public class RemoteConfigBean {
         return rumSessionOnErrorSampleRate;
     }
 
+    /** Returns whether to track RUM Actions automatically, or null if unset. */
     public Boolean getRumEnableTraceUserAction() {
         return rumEnableTraceUserAction;
     }
 
+    /** Returns whether to track RUM Views automatically, or null if unset. */
     public Boolean getRumEnableTraceUserView() {
         return rumEnableTraceUserView;
     }
 
+    /** Returns whether to collect host IP addresses for RUM Resources, or null if unset. */
     public Boolean getRumEnableResourceHostIP() {
         return rumEnableResourceHostIP;
     }
 
+    /** Returns whether to detect UI blocks, or null if unset. */
     public Boolean getRumEnableTrackAppUIBlock() {
         return rumEnableTrackAppUIBlock;
     }
 
+    /** Returns the UI block threshold in milliseconds, or null if unset. */
     public Long getRumBlockDurationMs() {
         return rumBlockDurationMs;
     }
 
+    /** Returns whether to report application crashes automatically, or null if unset. */
     public Boolean getRumEnableTrackAppCrash() {
         return rumEnableTrackAppCrash;
     }
 
+    /** Returns whether to collect RUM events from WebViews, or null if unset. */
     public Boolean getRumEnableTraceWebView() {
         return rumEnableTraceWebView;
     }
 
+    /**
+     * Returns the allowed WebView hosts for RUM and Log, or null if unset.
+     * An empty array disables automatic use of the Browser SDK bridge.
+     */
     public String[] getRumAllowWebViewHost() {
         return rumAllowWebViewHost;
     }
@@ -323,20 +392,28 @@ public class RemoteConfigBean {
         return logSampleRate == null ? null : logSampleRate * 100f;
     }
 
+    /** Returns the custom metric sampling percentage, or null when absent or invalid. */
+    public Float getMetricsSamplingRate() {
+        return metricsSamplingRate;
+    }
+
     /** @deprecated Use getLogSamplingRate(), in percent. */
     @Deprecated
     public Float getLogSampleRate() {
         return logSampleRate;
     }
 
+    /** Returns the allowed log statuses, or null if unset. An empty array allows all statuses. */
     public String[] getLogLevelFilters() {
         return logLevelFilters;
     }
 
+    /** Returns whether to collect logs submitted through {@code FTLogger}, or null if unset. */
     public Boolean getLogEnableCustomLog() {
         return logEnableCustomLog;
     }
 
+    /** Returns whether to collect Browser SDK logs from WebViews, or null if unset. */
     public Boolean getLogEnableWebViewLog() {
         return logEnableWebViewLog;
     }
@@ -352,10 +429,12 @@ public class RemoteConfigBean {
         return traceSampleRate;
     }
 
+    /** Returns whether to inject trace headers into supported requests, or null if unset. */
     public Boolean getTraceEnableAutoTrace() {
         return traceEnableAutoTrace;
     }
 
+    /** Returns the configured trace propagation format, or null if unset. */
     public String getTraceType() {
         return traceType;
     }
@@ -372,10 +451,15 @@ public class RemoteConfigBean {
         return sessionReplayOnErrorSampleRate;
     }
 
+    /** Returns the response checksum used to detect changes, or null if unavailable. */
     public String getMd5() {
         return md5;
     }
 
+    /**
+     * Returns the parsed {@code content} object as JSON, including custom fields, or null
+     * if unavailable. Later calls to setters leave this snapshot unchanged.
+     */
     public String getContentJsonString() {
         return contentJsonString;
     }
@@ -392,10 +476,15 @@ public class RemoteConfigBean {
         if (!sessionReplaySampleRatePercentageSet) this.sessionReplaySampleRate = sessionReplaySampleRate;
     }
 
+    /**
+     * Overrides the propagation format used when Trace is initialized.
+     * Supply the lowercase name returned by {@link com.ft.sdk.TraceType#value()}.
+     */
     public void setTraceType(String traceType) {
         this.traceType = traceType;
     }
 
+    /** Overrides automatic trace header injection for supported requests at Trace initialization. */
     public void setTraceEnableAutoTrace(Boolean traceEnableAutoTrace) {
         this.traceEnableAutoTrace = traceEnableAutoTrace;
     }
@@ -406,14 +495,17 @@ public class RemoteConfigBean {
         if (!traceSampleRatePercentageSet) this.traceSampleRate = traceSampleRate;
     }
 
+    /** Overrides collection of custom logs submitted through {@code FTLogger}. */
     public void setLogEnableCustomLog(Boolean logEnableCustomLog) {
         this.logEnableCustomLog = logEnableCustomLog;
     }
 
+    /** Overrides Browser SDK log collection independently of WebView RUM tracking. */
     public void setLogEnableWebViewLog(Boolean logEnableWebViewLog) {
         this.logEnableWebViewLog = logEnableWebViewLog;
     }
 
+    /** Selects the log statuses to collect. An empty array allows all statuses. */
     public void setLogLevelFilters(String[] logLevelFilters) {
         this.logLevelFilters = logLevelFilters;
     }
@@ -424,34 +516,48 @@ public class RemoteConfigBean {
         if (!logSampleRatePercentageSet) this.logSampleRate = logSampleRate;
     }
 
+    /**
+     * Overrides the WebView host list shared by RUM and Log. Each host also matches its
+     * subdomains. An empty array disables automatic use of the Browser SDK bridge.
+     */
     public void setRumAllowWebViewHost(String[] rumAllowWebViewHost) {
         this.rumAllowWebViewHost = rumAllowWebViewHost;
     }
 
+    /** Overrides WebView RUM tracking independently of Browser SDK log collection. */
     public void setRumEnableTraceWebView(Boolean rumEnableTraceWebView) {
         this.rumEnableTraceWebView = rumEnableTraceWebView;
     }
 
+    /** Overrides automatic crash reporting at RUM initialization. */
     public void setRumEnableTrackAppCrash(Boolean rumEnableTrackAppCrash) {
         this.rumEnableTrackAppCrash = rumEnableTrackAppCrash;
     }
 
+    /**
+     * Sets the UI block threshold in milliseconds. The SDK applies this threshold at RUM
+     * initialization when the configuration also specifies {@link #KEY_RUM_ENABLE_TRACK_APP_UIBLOCK}.
+     */
     public void setRumBlockDurationMs(Long rumBlockDurationMs) {
         this.rumBlockDurationMs = rumBlockDurationMs;
     }
 
+    /** Overrides UI block detection at RUM initialization. See {@link #setRumBlockDurationMs(Long)}. */
     public void setRumEnableTrackAppUIBlock(Boolean rumEnableTrackAppUIBlock) {
         this.rumEnableTrackAppUIBlock = rumEnableTrackAppUIBlock;
     }
 
+    /** Overrides host IP collection for RUM Resources at RUM initialization. */
     public void setRumEnableResourceHostIP(Boolean rumEnableResourceHostIP) {
         this.rumEnableResourceHostIP = rumEnableResourceHostIP;
     }
 
+    /** Overrides automatic View tracking at RUM initialization. */
     public void setRumEnableTraceUserView(Boolean rumEnableTraceUserView) {
         this.rumEnableTraceUserView = rumEnableTraceUserView;
     }
 
+    /** Overrides automatic Action tracking at RUM initialization. */
     public void setRumEnableTraceUserAction(Boolean rumEnableTraceUserAction) {
         this.rumEnableTraceUserAction = rumEnableTraceUserAction;
     }
@@ -468,26 +574,32 @@ public class RemoteConfigBean {
         if (!rumSampleRatePercentageSet) this.rumSampleRate = rumSampleRate;
     }
 
+    /** Sets the delay in milliseconds between successive batches in an upload cycle. */
     public void setSyncSleepTime(Integer syncSleepTime) {
         this.syncSleepTime = syncSleepTime;
     }
 
+    /** Sets the requested number of cached rows to upload per request. */
     public void setSyncPageSize(Integer syncPageSize) {
         this.syncPageSize = syncPageSize;
     }
 
+    /** Sets whether to use deflate compression for SDK uploads. */
     public void setCompressIntakeRequests(Boolean compressIntakeRequests) {
         this.compressIntakeRequests = compressIntakeRequests;
     }
 
+    /** Sets whether the SDK automatically uploads data after writing it to the local cache. */
     public void setAutoSync(Boolean autoSync) {
         this.autoSync = autoSync;
     }
 
+    /** Overrides the service name used at SDK initialization. */
     public void setServiceName(String serviceName) {
         this.serviceName = serviceName;
     }
 
+    /** Overrides the application environment used at SDK initialization. */
     public void setEnv(String env) {
         this.env = env;
     }
@@ -508,6 +620,14 @@ public class RemoteConfigBean {
         }
         logSampleRate = percentage / 100f;
         logSampleRatePercentageSet = true;
+    }
+
+    /** Overrides the remote custom metric sampling percentage before applying and caching it. */
+    public void setMetricsSamplingRate(float percentage) {
+        if (Float.isNaN(percentage) || percentage < 0f || percentage > 100f) {
+            throw new IllegalArgumentException("MetricsSamplingRate must be finite and within [0,100]");
+        }
+        metricsSamplingRate = percentage;
     }
 
     /** Overrides the remote TraceSamplingRate using a finite percentage in [0,100]. */
@@ -587,6 +707,7 @@ public class RemoteConfigBean {
         if (rumAllowWebViewHost != null)
             sb.append("rumAllowWebViewHost='").append(Arrays.toString(rumAllowWebViewHost)).append("', ");
         if (logSampleRate != null) sb.append("logSampleRate='").append(logSampleRate).append("', ");
+        if (metricsSamplingRate != null) sb.append("metricsSamplingRate='").append(metricsSamplingRate).append("', ");
         if (logLevelFilters != null)
             sb.append("logLevelFilters='").append(Arrays.toString(logLevelFilters)).append("', ");
         if (logEnableCustomLog != null)
@@ -608,30 +729,40 @@ public class RemoteConfigBean {
     }
 
 
+    /** Returns whether to track RUM Resources automatically, or null if unset. */
     public Boolean getRumEnableTraceUserResource() {
         return rumEnableTraceUserResource;
     }
 
+    /** Overrides automatic Resource tracking at RUM initialization. */
     public void setRumEnableTraceUserResource(Boolean rumEnableTraceUserResource) {
         this.rumEnableTraceUserResource = rumEnableTraceUserResource;
     }
 
+    /** Returns whether to report ANRs automatically, or null if unset. */
     public Boolean getRumEnableTrackAppANR() {
         return rumEnableTrackAppANR;
     }
 
+    /** Overrides automatic ANR reporting at RUM initialization. */
     public void setRumEnableTrackAppANR(Boolean rumEnableTrackAppANR) {
         this.rumEnableTrackAppANR = rumEnableTrackAppANR;
     }
 
+    /** Returns whether to collect instrumented Android console logs, or null if unset. */
     public Boolean getLogEnableConsoleLog() {
         return logEnableConsoleLog;
     }
 
+    /** Overrides collection of Android console logs instrumented by the Gradle plugin. */
     public void setLogEnableConsoleLog(Boolean logEnableConsoleLog) {
         this.logEnableConsoleLog = logEnableConsoleLog;
     }
 
+    /**
+     * Returns whether parsing completed with a JSON {@code content} object.
+     * Individual settings with invalid values may still have been ignored.
+     */
     public boolean isValid() {
         return isValid;
     }
@@ -730,6 +861,9 @@ public class RemoteConfigBean {
                 if (content.has(KEY_LOG_SAMPLING_RATE) || logSampleRatePercentageSet) {
                     content.put(KEY_LOG_SAMPLING_RATE, logSampleRate * 100d);
                 }
+            }
+            if (metricsSamplingRate != null) {
+                content.put(KEY_METRICS_SAMPLING_RATE, metricsSamplingRate);
             }
             if (logLevelFilters != null) {
                 JSONArray logFilterArray = new JSONArray();

@@ -9,7 +9,7 @@ import androidx.annotation.WorkerThread;
 import com.ft.sdk.sessionreplay.internal.processor.RecordedDataProcessor;
 import com.ft.sdk.sessionreplay.internal.processor.RecordedQueuedItemContext;
 import com.ft.sdk.sessionreplay.internal.processor.RumContextDataHandler;
-import com.ft.sdk.sessionreplay.internal.utils.ExecutorUtils;
+import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage.Session;
 import com.ft.sdk.sessionreplay.model.MobileRecord;
 import com.ft.sdk.sessionreplay.recorder.SystemInformation;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
@@ -18,16 +18,24 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 public class RecordedDataQueueHandler implements DataQueueHandler {
 
     private static final String TAG = "RecordedDataQueueHandle";
+    private final Session session;
     private final RecordedDataProcessor processor;
     private final RumContextDataHandler rumContextDataHandler;
     private final InternalLogger internalLogger;
     private final ExecutorService executorService;
     private final Queue<RecordedDataQueueItem> recordedDataQueue;
-    private final ResourceItemQueueDeduplicator resourceItemQueueDeduplicator;
+    private volatile ResourceItemQueueDeduplicator resourceItemQueueDeduplicator;
+    private Runnable stopBitmaps;
+    // Only stop waits for an in-flight processor. Producers never acquire this lock.
+    private final Object processingLock = new Object();
+    // Guarded by this, together with the queue and the stopped flag.
+    private boolean drainScheduled;
+    private boolean notifiedWhileScheduled;
     private boolean isStopped;
     private boolean isAcceptingRecordedData = true;
 
@@ -52,18 +60,38 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
         this.executorService = executorService;
         this.recordedDataQueue = recordedDataQueue;
         this.resourceItemQueueDeduplicator = resourceItemQueueDeduplicator;
+        // The processor and its writers belong to this instance across consent changes.
+        this.session = processor == null ? null : processor.captureSession();
+        if (session != null) {
+            session.onResourceDeletion(() -> {
+                processor.resetResourceCache();
+                this.resourceItemQueueDeduplicator = new ResourceItemQueueDeduplicator();
+            });
+        }
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void registerBitmapCleanup(Runnable invalidate, Runnable stop) {
+        if (session != null) session.onClear(invalidate);
+        stopBitmaps = stop;
     }
 
     @Override
     @MainThread
-    public synchronized void clearAndStopProcessingQueue() {
-        isStopped = true;
-        isAcceptingRecordedData = false;
-        for (RecordedDataQueueItem item : recordedDataQueue) {
-            releaseResourceItem(item);
+    public void clearAndStopProcessingQueue() {
+        synchronized (this) {
+            isStopped = true;
+            isAcceptingRecordedData = false;
+            RecordedDataQueueItem item;
+            while ((item = recordedDataQueue.poll()) != null) {
+                releaseResourceItem(item);
+            }
         }
-        recordedDataQueue.clear();
-        executorService.shutdown();
+        // Do not invalidate the processor's resources while it is using a dequeued item.
+        synchronized (processingLock) {
+            if (stopBitmaps != null) stopBitmaps.run();
+            executorService.shutdown();
+        }
     }
 
     @Override
@@ -94,8 +122,11 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
             return null;
         }
 
-        if (resourceData == null || resourceData.length == 0
-                || !resourceItemQueueDeduplicator.shouldQueue(
+        // A late completion must only update the index that accepted the image.
+        ResourceItemQueueDeduplicator reservations = resourceItemQueueDeduplicator;
+        if ((session != null && session.predatesClear(rumContextData.getCapturedAtNs()))
+                || resourceData == null || resourceData.length == 0
+                || !reservations.shouldQueue(
                 identifier,
                 rumContextData.getNewRumContext())) {
             return null;
@@ -108,7 +139,7 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
                 new ResourceRecordedDataQueueItem.WriteCompletionCallback() {
                     @Override
                     public void onComplete(boolean success) {
-                        resourceItemQueueDeduplicator.onWriteFinished(
+                        reservations.onWriteFinished(
                                 identifier,
                                 rumContextData.getNewRumContext(),
                                 success
@@ -127,12 +158,20 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
 
     @Override
     @MainThread
-    public synchronized TouchEventRecordedDataQueueItem addTouchEventItem(List<MobileRecord> pointerInteractions) {
+    public TouchEventRecordedDataQueueItem addTouchEventItem(List<MobileRecord> pointerInteractions) {
+        return addTouchEventItem(pointerInteractions, System.nanoTime());
+    }
+
+    @MainThread
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public synchronized TouchEventRecordedDataQueueItem addTouchEventItem(
+            List<MobileRecord> pointerInteractions, long gestureStartedAtNs) {
         if (isStopped || !isAcceptingRecordedData) {
             return null;
         }
         RecordedQueuedItemContext rumContextData = rumContextDataHandler.createActiveRumContextData();
-        if (rumContextData == null) {
+        // Check after taking the context so its capture time covers any subsequent clear.
+        if (rumContextData == null || (session != null && session.predatesClear(gestureStartedAtNs))) {
             return null;
         }
 
@@ -141,9 +180,7 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
                 pointerInteractions
         );
 
-        insertIntoRecordedDataQueue(item);
-
-        return item;
+        return insertIntoRecordedDataQueue(item) ? item : null;
     }
 
     @Override
@@ -162,47 +199,119 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
                 systemInformation
         );
 
-        insertIntoRecordedDataQueue(item);
-
-        return item;
+        return insertIntoRecordedDataQueue(item) ? item : null;
     }
 
     @Override
     public void tryToConsumeItems() {
-        if (recordedDataQueue.isEmpty()) {
-            return;
+        final DrainTask task;
+        synchronized (this) {
+            if (isStopped || recordedDataQueue.isEmpty()) return;
+            if (drainScheduled) {
+                notifiedWhileScheduled = true;
+                return;
+            }
+            task = new DrainTask();
+            drainScheduled = true;
+            notifiedWhileScheduled = false;
         }
-        ExecutorUtils.executeSafe(executorService, "Recorded Data queue processing", internalLogger, this::triggerProcessingLoop);
-    }
-
-    @WorkerThread
-    private synchronized void triggerProcessingLoop() {
-        while (!recordedDataQueue.isEmpty()) {
-            RecordedDataQueueItem nextItem = recordedDataQueue.peek();
-
-            if (nextItem != null) {
-                long nextItemAgeInNs = System.nanoTime() - nextItem.getCreationTimeStampInNs();
-                if (!nextItem.isValid()) {
-                    internalLogger.e(TAG, String.format(ITEM_DROPPED_INVALID_MESSAGE, nextItem.getClass().getSimpleName()));
-                    releaseResourceItem(recordedDataQueue.poll());
-                } else if (nextItem instanceof ViewEndRecordedDataQueueItem) {
-                    processItem(recordedDataQueue.poll());
-                } else if (nextItemAgeInNs > MAX_DELAY_NS) {
-//                    internalLogger.e(TAG, "getCreationTimeStampInNs drop:"+nextItem.getCreationTimeStampInNs());
-                    internalLogger.e(TAG, String.format(Locale.US, ITEM_DROPPED_EXPIRED_MESSAGE, nextItemAgeInNs));
-                    releaseResourceItem(recordedDataQueue.poll());
-                } else if (nextItem.isReady()) {
-//                    internalLogger.i(TAG, "getCreationTimeStampInNs finish:"+nextItem.getCreationTimeStampInNs()+","+nextItemAgeInNs);
-                    processItem(recordedDataQueue.poll());
-                } else {
-                    break;
+        // A direct executor must not run the processor under the producer lock.
+        while (true) {
+            try {
+                executorService.execute(task);
+                return;
+            } catch (RejectedExecutionException rejected) {
+                if (task.started) throw rejected;
+                internalLogger.e(TAG, "Unable to schedule recorded data processing: " + rejected);
+                synchronized (this) {
+                    // A notification may have arrived during submission. Retry only for new work.
+                    if (!notifiedWhileScheduled || isStopped || recordedDataQueue.isEmpty()) {
+                        drainScheduled = false;
+                        return;
+                    }
+                    notifiedWhileScheduled = false;
                 }
+            } catch (RuntimeException | Error failure) {
+                // An inline processor may already have scheduled a replacement drain.
+                // Only undo a submission that failed before the task took ownership.
+                if (!task.started) {
+                    synchronized (this) {
+                        drainScheduled = false;
+                    }
+                }
+                throw failure;
             }
         }
     }
 
+    private final class DrainTask implements Runnable {
+        private volatile boolean started;
+
+        @Override
+        public void run() {
+            started = true;
+            triggerProcessingLoop();
+        }
+    }
+
+    @WorkerThread
+    private void triggerProcessingLoop() {
+        try {
+            while (true) {
+                synchronized (processingLock) {
+                    RecordedDataQueueItem item;
+                    synchronized (this) {
+                        item = pollReadyItem();
+                        if (item == null) {
+                            // The final readiness check and disarming are atomic with respect
+                            // to jobFinished. A later notification will schedule a new drain.
+                            drainScheduled = false;
+                            return;
+                        }
+                    }
+                    processItem(item);
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            synchronized (this) {
+                drainScheduled = false;
+            }
+            // A failing item was already removed. Preserve coalesced work behind it.
+            tryToConsumeItems();
+            throw failure;
+        }
+    }
+
+    // Called with the producer lock. An unfinished head blocks later records, including ViewEnd.
+    private RecordedDataQueueItem pollReadyItem() {
+        while (!isStopped) {
+            RecordedDataQueueItem head = recordedDataQueue.peek();
+            if (head == null) return null;
+            long age = System.nanoTime() - head.getCreationTimeStampInNs();
+            if (session != null && session.predatesClear(head.getCapturedAtNs())) {
+                // A cancelled frame may still be waiting for an async drawable.
+            } else if (!head.isValid()) {
+                internalLogger.e(TAG, String.format(ITEM_DROPPED_INVALID_MESSAGE, head.getClass().getSimpleName()));
+            } else if (head instanceof ViewEndRecordedDataQueueItem) {
+                return recordedDataQueue.poll();
+            } else if (age > MAX_DELAY_NS) {
+                internalLogger.e(TAG, String.format(Locale.US, ITEM_DROPPED_EXPIRED_MESSAGE, age));
+            } else if (head.isReady()) {
+                return recordedDataQueue.poll();
+            } else {
+                return null;
+            }
+            releaseResourceItem(recordedDataQueue.poll());
+        }
+        return null;
+    }
+
     @WorkerThread
     private void processItem(RecordedDataQueueItem nextItem) {
+        if (session != null && (session.isClosed() || session.predatesClear(nextItem.getCapturedAtNs()))) {
+            releaseResourceItem(nextItem);
+            return;
+        }
         try {
             if (nextItem instanceof SnapshotRecordedDataQueueItem) {
                 processor.processScreenSnapshots((SnapshotRecordedDataQueueItem) nextItem);
@@ -220,6 +329,7 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
     }
 
     private boolean insertIntoRecordedDataQueue(RecordedDataQueueItem recordedDataQueueItem) {
+        if (session != null && session.isClosed()) return false;
         try {
             return recordedDataQueue.offer(recordedDataQueueItem);
         } catch (Exception e) {
@@ -252,12 +362,12 @@ public class RecordedDataQueueHandler implements DataQueueHandler {
      * were already accepted. This prevents a queued draw callback from being attributed to the
      * external recorder's RUM View while the main-thread interceptors are being removed.
      */
-    public synchronized void pauseRecordingAndCloseCurrentView(long timestamp) {
-        if (isStopped || !isAcceptingRecordedData) {
-            return;
+    public void pauseRecordingAndCloseCurrentView(long timestamp) {
+        synchronized (this) {
+            if (isStopped || !isAcceptingRecordedData) return;
+            isAcceptingRecordedData = false;
+            insertIntoRecordedDataQueue(new ViewEndRecordedDataQueueItem(timestamp));
         }
-        isAcceptingRecordedData = false;
-        insertIntoRecordedDataQueue(new ViewEndRecordedDataQueueItem(timestamp));
         tryToConsumeItems();
     }
 

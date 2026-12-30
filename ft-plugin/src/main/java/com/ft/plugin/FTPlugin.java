@@ -7,6 +7,7 @@ import com.android.build.api.variant.Variant;
 import com.ft.plugin.garble.FTExtension;
 import com.ft.plugin.garble.FTMapUploader;
 import com.ft.plugin.garble.Logger;
+import com.ft.plugin.garble.asm.FTComposeTransform;
 import com.ft.plugin.garble.asm.FTParameters;
 import com.ft.plugin.garble.asm.FTTransform;
 
@@ -107,6 +108,17 @@ public class FTPlugin implements Plugin<Project> {
                         }
                 );
 
+                // Instrument calls in the opted-in module, never those inside Material, Coil or other AARs.
+                if (extension.instrumentComposeImages || extension.instrumentComposeSemantics) {
+                    variant.getInstrumentation().transformClassesWith(
+                            FTComposeTransform.class, InstrumentationScope.PROJECT, parameters -> {
+                                parameters.getIgnorePackages().set(extension.ignorePackages);
+                                parameters.getAsmVersion().set(extension.asmVersion);
+                                parameters.getInstrumentImages().set(extension.instrumentComposeImages);
+                                parameters.getInstrumentSemantics().set(extension.instrumentComposeSemantics);
+                                return Unit.INSTANCE;
+                            });
+                }
                 variant.getInstrumentation()
                         .setAsmFramesComputationMode(FramesComputationMode.COMPUTE_FRAMES_FOR_INSTRUMENTED_METHODS);
 

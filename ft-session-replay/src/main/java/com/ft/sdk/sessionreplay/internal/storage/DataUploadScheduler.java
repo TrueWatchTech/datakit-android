@@ -41,6 +41,8 @@ public class DataUploadScheduler implements UploadScheduler {
     }
 
     public void stopScheduling() {
-        scheduledThreadPoolExecutor.remove(runnable);
+        // The executor owns wrapped scheduled tasks, including retries posted by an active upload.
+        scheduledThreadPoolExecutor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        scheduledThreadPoolExecutor.shutdown();
     }
 }

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Replay routes</title>
+    <style>
+        body { margin: 0; padding: 20px 24px; background: #dfebff; color: #162b48; font: 16px sans-serif; }
+        #status { font-size: 13px; color: #34537c; }
+        h2 { margin: 14px 0 6px; }
+        p { margin: 0; }
+        #track { height: 6px; margin: 16px 0; background: #b2c8ef; border-radius: 3px; }
+        #progress { width: 65%; height: 100%; background: #008276; border-radius: 3px; }
+        button { border: 0; border-radius: 6px; padding: 12px 18px; background: #245bd7; color: white; font: inherit; }
+    </style>
+    <script defer src="https://static.truewatch.com/browser-sdk/v3/dataflux-rum.js"></script>
+</head>
+<body>
+    <div id="status">WebView · Loading Browser SDK…</div>
+    <h2 id="route">Lakeside Loop</h2>
+    <p id="details">6 km · Easy walk</p>
+    <div id="track"><div id="progress"></div></div>
+    <button type="button" id="switch">Switch route</button>
+    <script>
+        var alternate = false;
+        document.getElementById('switch').onclick = function () {
+            alternate = !alternate;
+            document.getElementById('route').textContent = alternate ? 'Forest Trail' : 'Lakeside Loop';
+            document.getElementById('details').textContent = alternate ? '10 km · Moderate hike' : '6 km · Easy walk';
+            document.getElementById('progress').style.width = alternate ? '85%' : '65%';
+        };
+
+        function startReplay() {
+            // The browser SDK takes its initial dimensions from the visual viewport.
+            var viewport = window.visualViewport;
+            var width = viewport ? viewport.width : window.innerWidth;
+            var height = viewport ? viewport.height : window.innerHeight;
+            if (!width || !height) {
+                (viewport || window).addEventListener('resize', startReplay, { once: true });
+                return;
+            }
+            var status = document.getElementById('status');
+            var bridge = window.FTWebViewJavascriptBridge;
+            var rum = window.DATAFLUX_RUM;
+            if (!rum) {
+                status.textContent = 'WebView · Browser SDK failed to load';
+                return;
+            }
+            if (!bridge || !bridge.getCapabilities ||
+                JSON.parse(bridge.getCapabilities() || '[]').indexOf('records') < 0) {
+                status.textContent = 'WebView · Replay bridge unavailable';
+                return;
+            }
+            // The bridge supplies the application ID and routes events through the Android SDK.
+            // Use the local asset origin to satisfy the browser configuration check.
+            rum.init({
+                datakitOrigin: window.location.origin,
+                trackInteractions: true,
+                sessionReplaySampleRate: 100
+            });
+            rum.startSessionReplayRecording();
+            status.textContent = 'WebView · Browser SDK';
+        }
+        document.addEventListener('DOMContentLoaded', startReplay);
+    </script>
+</body>
+</html>

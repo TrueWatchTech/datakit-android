@@ -212,12 +212,20 @@ def main():
         run("shell", "input", "keyevent", "KEYCODE_HOME")
         wait_for(lambda s: not s["foreground"], "existing Activity stopped")
         time.sleep(11)
-        start()
+        start(gated=True)
+        held = wait_for(lambda s: s["foreground"] and sum(e["event"] == "resumed"
+                        for e in s["events"]) == 3, "reused Activity resumed before its first draw")
+        assert counts(held) == (1, 1, 0), held
+        control("release")
         hot = stored((1, 1, 1), "reusing the existing Activity should report hot once")
         assert hot["pid"] == initial["pid"], hot
         assert sum(e["event"] == "created" for e in hot["events"]) == 2, hot
         assert_launch_type(hot["hot_actions"][0], "foreground")
-        save_result("reuse_activity_after_background", hot, duration_ns=duration_ns(hot["hot_actions"][0]))
+        elapsed = duration_ns(hot["hot_actions"][0])
+        resumed = next(e["monotonic_ns"] for e in reversed(held["events"]) if e["event"] == "resumed")
+        drawn = next(e["monotonic_ns"] for e in reversed(hot["events"]) if e["event"] == "first_draw_observed")
+        assert 0 < drawn - resumed <= elapsed, hot
+        save_result("reuse_activity_after_background", hot, duration_ns=elapsed, resume_to_draw_ns=drawn - resumed)
 
         reset()
         start(wait_for_window=True)
@@ -286,7 +294,7 @@ def main():
         stopped = wait_for(lambda s: not s["foreground"], "repeat hook must not unbalance Activity count")
         assert stopped["app_state"] == "background", stopped
         assert len(stopped["cold_actions"]) == 1 and len(stopped["hot_actions"]) == 1, stopped
-        save("hot_start_and_repeat_hook", stopped, "automatic_resume")
+        save("hot_start_and_repeat_hook", stopped, "automatic_first_draw")
 
         reset()
         pending = wait_for(lambda s: s["application_ns"] != 0 and s["launch_type"] == "background",

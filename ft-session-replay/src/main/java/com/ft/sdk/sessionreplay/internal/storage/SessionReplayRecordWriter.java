@@ -5,6 +5,8 @@ import com.ft.sdk.api.context.SessionReplayContext;
 import com.ft.sdk.feature.DataConsumerCallback;
 import com.ft.sdk.feature.Feature;
 import com.ft.sdk.feature.FeatureSdkCore;
+import com.ft.sdk.feature.FeatureScope;
+import com.ft.sdk.sessionreplay.SessionReplayFeature;
 import com.ft.sdk.sessionreplay.internal.RecordCallback;
 import com.ft.sdk.sessionreplay.internal.processor.EnrichedRecord;
 import com.ft.sdk.storage.EventBatchWriter;
@@ -17,63 +19,41 @@ public class SessionReplayRecordWriter implements RecordWriter {
 
     private final FeatureSdkCore sdkCore;
     private final RecordCallback recordCallback;
+    private final java.lang.ref.WeakReference<FeatureScope> owner;
     private String viewId = "";
     private String webViewId = "";
 
     public SessionReplayRecordWriter(FeatureSdkCore sdkCore, RecordCallback recordCallback) {
         this.sdkCore = sdkCore;
+        this.owner = new java.lang.ref.WeakReference<>(sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME));
         this.recordCallback = recordCallback;
     }
 
     @Override
     public void write(EnrichedRecord record) {
-        if (record.isWebRecord()) {
-            boolean forceNew = !webViewId.equals(record.getViewId());
-            if (forceNew) {
-                webViewId = record.getViewId();
-                sdkCore.getInternalLogger().i(TAG, "SR forceNew:webViewId:" + webViewId);
-            }
-
-            sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME).withWriteContext(forceNew, new DataConsumerCallback(record.isWebRecord()) {
-                @Override
-                public void onConsume(SessionReplayContext context, EventBatchWriter writer) {
-                    byte[] serializedRecord = record.toJson().getBytes(StandardCharsets.UTF_8);
-                    RawBatchEvent rawBatchEvent = new RawBatchEvent(serializedRecord, null);
-                    synchronized (this) {
-                        if (writer.write(rawBatchEvent, null, EventType.DEFAULT)) {
-                            updateViewSent(record);
-                        }
-                    }
-                }
-            });
-        } else {
-            boolean forceNew = !viewId.equals(record.getViewId());
-            if (forceNew) {
-                viewId = record.getViewId();
-                sdkCore.getInternalLogger().i(TAG, "SR forceNew:viewId:" + viewId);
-            }
-
-            sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME).withWriteContext(forceNew, new DataConsumerCallback(record.isWebRecord()) {
-                @Override
-                public void onConsume(SessionReplayContext context, EventBatchWriter writer) {
-                    byte[] serializedRecord = record.toJson().getBytes(StandardCharsets.UTF_8);
-                    RawBatchEvent rawBatchEvent = new RawBatchEvent(serializedRecord, null);
-                    synchronized (this) {
-                        if (writer.write(rawBatchEvent, null, EventType.DEFAULT)) {
-                            updateViewSent(record);
-                        }
-                    }
-                }
-            });
-
-        }
+        FeatureScope scope = owner.get();
+        if (scope == null || scope != sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME)) return;
+        SessionReplayFeature feature = scope.unwrap();
+        feature.session.submitCapture(record.capturedAtNs, () -> enqueue(scope, record));
     }
 
+    private void enqueue(FeatureScope scope, EnrichedRecord record) {
+        boolean web = record.isWebRecord();
+        boolean forceNew = !(web ? webViewId : viewId).equals(record.getViewId());
+        if (web) webViewId = record.getViewId();
+        else viewId = record.getViewId();
 
-
-    private void updateViewSent(EnrichedRecord record) {
-
-        recordCallback.onRecordForViewSent(record);
-
+        scope.withWriteContext(forceNew, new DataConsumerCallback(web) {
+            @Override
+            public void onConsume(SessionReplayContext context, EventBatchWriter writer) {
+                if (writer == ConsentAwareStorage.REJECTED_WRITE) return;
+                RawBatchEvent event = new RawBatchEvent(record.toJson().getBytes(StandardCharsets.UTF_8), null);
+                if (scope == sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME)
+                        && writer.write(event, null, EventType.DEFAULT)
+                        && scope == sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME)) {
+                    recordCallback.onRecordForViewSent(record);
+                }
+            }
+        });
     }
 }

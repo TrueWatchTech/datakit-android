@@ -41,6 +41,7 @@ import com.ft.sdk.sessionreplay.internal.storage.RecordWriter;
 import com.ft.sdk.sessionreplay.internal.storage.ResourcesWriter;
 import com.ft.sdk.sessionreplay.internal.time.SessionReplayTimeProvider;
 import com.ft.sdk.sessionreplay.internal.utils.ImageViewUtils;
+import com.ft.sdk.sessionreplay.internal.utils.InvocationUtils;
 import com.ft.sdk.sessionreplay.recorder.OptionSelectorDetector;
 import com.ft.sdk.sessionreplay.recorder.mapper.EditTextMapper;
 import com.ft.sdk.sessionreplay.recorder.mapper.TextViewMapper;
@@ -61,6 +62,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class DefaultRecorderProvider implements RecorderProvider {
+
+    private static final Class<SwitchCompat> SWITCH_COMPAT =
+            InvocationUtils.resolveOptionalClass(() -> SwitchCompat.class);
+    private static final Class<ActionBarContainer> ACTION_BAR_CONTAINER =
+            InvocationUtils.resolveOptionalClass(() -> ActionBarContainer.class);
 
     private final FeatureSdkCore sdkCore;
     private final TextAndInputPrivacy textAndInputPrivacy;
@@ -159,15 +165,17 @@ public class DefaultRecorderProvider implements RecorderProvider {
         );
 
         List<MapperTypeWrapper<?>> mappersList = new ArrayList<>();
-        mappersList.add(new MapperTypeWrapper<>(SwitchCompat.class,
-                new SwitchCompatMapper(
-                        (TextViewMapper<SwitchCompat>) textViewMapper,
-                        viewIdentifierResolver,
-                        colorStringFormatter,
-                        viewBoundsResolver,
-                        drawableToColorMapper
-                )
-        ));
+        if (SWITCH_COMPAT != null) {
+            mappersList.add(new MapperTypeWrapper<>(SWITCH_COMPAT,
+                    new SwitchCompatMapper(
+                            (TextViewMapper<SwitchCompat>) textViewMapper,
+                            viewIdentifierResolver,
+                            colorStringFormatter,
+                            viewBoundsResolver,
+                            drawableToColorMapper
+                    )
+            ));
+        }
         mappersList.add(new MapperTypeWrapper<>(RadioButton.class,
                 new RadioButtonMapper(
                         (TextViewMapper<RadioButton>) textViewMapper,
@@ -213,14 +221,16 @@ public class DefaultRecorderProvider implements RecorderProvider {
         ));
         mappersList.add(new MapperTypeWrapper<>(TextView.class, textViewMapper));
         mappersList.add(new MapperTypeWrapper<>(ImageView.class, imageViewMapper));
-        mappersList.add(new MapperTypeWrapper<>(ActionBarContainer.class,
-                new ActionBarContainerMapper(
-                        viewIdentifierResolver,
-                        colorStringFormatter,
-                        viewBoundsResolver,
-                        drawableToColorMapper
-                )
-        ));
+        if (ACTION_BAR_CONTAINER != null) {
+            mappersList.add(new MapperTypeWrapper<>(ACTION_BAR_CONTAINER,
+                    new ActionBarContainerMapper(
+                            viewIdentifierResolver,
+                            colorStringFormatter,
+                            viewBoundsResolver,
+                            drawableToColorMapper
+                    )
+            ));
+        }
         mappersList.add(new MapperTypeWrapper<>(WebView.class,
                 new WebViewWireframeMapper(
                         viewIdentifierResolver,

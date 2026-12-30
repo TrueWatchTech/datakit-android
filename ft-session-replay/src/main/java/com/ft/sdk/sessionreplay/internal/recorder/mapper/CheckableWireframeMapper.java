@@ -43,10 +43,16 @@ public abstract class CheckableWireframeMapper<T extends View & Checkable> exten
         List<Wireframe> checkableWireframes;
         if (mappingContext.getTextAndInputPrivacy() != TextAndInputPrivacy.MASK_SENSITIVE_INPUTS) {
             checkableWireframes = resolveMaskedCheckable(view, mappingContext);
-        }else if (view.isChecked()) {
-            checkableWireframes = resolveCheckedCheckable(view, mappingContext);
         } else {
-            checkableWireframes = resolveNotCheckedCheckable(view, mappingContext);
+            checkableWireframes = null;
+            if (supportsDrawableCapture() && mappingContext.getImagePrivacy() != ImagePrivacy.MASK_ALL) {
+                checkableWireframes = resolveCheckable(view, mappingContext, asyncJobStatusCallback);
+            }
+            if (checkableWireframes == null || checkableWireframes.isEmpty()) {
+                checkableWireframes = view.isChecked()
+                        ? resolveCheckedCheckable(view, mappingContext)
+                        : resolveNotCheckedCheckable(view, mappingContext);
+            }
         }
 
 
@@ -55,6 +61,16 @@ public abstract class CheckableWireframeMapper<T extends View & Checkable> exten
         }
 
         return mainWireframes;
+    }
+
+    // Only built-in mappers opt in. Custom mappers keep their checked/unchecked callbacks.
+    boolean supportsDrawableCapture() {
+        return false;
+    }
+
+    ImagePrivacy controlImagePrivacy(MappingContext context) {
+        ImagePrivacy inputPolicy = mapInputPrivacyToImagePrivacy(context.getTextAndInputPrivacy());
+        return inputPolicy == ImagePrivacy.MASK_NONE ? context.getImagePrivacy() : inputPolicy;
     }
 
     protected ImagePrivacy mapInputPrivacyToImagePrivacy(TextAndInputPrivacy inputPrivacy) {

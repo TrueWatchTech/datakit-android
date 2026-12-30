@@ -12,6 +12,12 @@
         android:orientation="vertical">
 
         <Button
+            android:id="@+id/session_replay_gallery"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/session_replay_gallery" />
+
+        <Button
             android:id="@+id/session_replay_invalid_id_btn"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

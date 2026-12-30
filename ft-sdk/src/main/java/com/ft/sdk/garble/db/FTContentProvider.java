@@ -492,6 +492,7 @@ public class FTContentProvider extends ContentProvider {
                         + FTSQL.RUM_COLUMN_VIEW_TIME_SPENT + "=MAX(COALESCE("
                         + FTSQL.RUM_COLUMN_VIEW_TIME_SPENT + ",0),?),"
                         + FTSQL.RUM_COLUMN_PENDING_RESOURCE + "=0,"
+                        + FTSQL.RUM_DATA_UPLOAD_TIME + "=0,"
                         + FTSQL.RUM_DATA_UPDATE_TIME + "=? WHERE "
                         + FTSQL.RUM_COLUMN_ID + "=? AND COALESCE("
                         + FTSQL.RUM_COLUMN_IS_CLOSE + ",0)=0",
@@ -592,7 +593,8 @@ public class FTContentProvider extends ContentProvider {
         String[] args = Arrays.copyOf(types, types.length + 1);
         args[types.length] = String.valueOf(extras.getInt("limit"));
         getDbManager().getDB(true, db -> {
-            db.delete(FTSQL.FT_SYNC_DATA_FLAT_TABLE_NAME, where, args);
+            int deleted = db.delete(FTSQL.FT_SYNC_DATA_FLAT_TABLE_NAME, where, args);
+            result.putInt("deleted", deleted);
             result.putBoolean("success", true);
         });
         return result;

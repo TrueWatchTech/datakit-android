@@ -211,6 +211,12 @@ class FTShadowDataStore implements FTDataStore, HistoricalRumDataStore {
     }
 
     @Override
+    public void updateActiveViewUploadTime(String viewId, long dateTime) {
+        primary.updateActiveViewUploadTime(viewId, dateTime);
+        mirror(() -> shadow.updateActiveViewUploadTime(viewId, dateTime));
+    }
+
+    @Override
     public void updateViewUpdateTime(String viewId, long dateTime) {
         primary.updateViewUpdateTime(viewId, dateTime);
         mirror(new Runnable() {
@@ -415,6 +421,13 @@ class FTShadowDataStore implements FTDataStore, HistoricalRumDataStore {
     public void deleteOldestData(DataType[] list, int limit) {
         primary.deleteOldestData(list, limit);
         resyncShadowSyncQueue();
+    }
+
+    @Override
+    public int deleteOldestDataAndCount(DataType[] list, int limit) {
+        int deleted = primary.deleteOldestDataAndCount(list, limit);
+        if (deleted > 0) resyncShadowSyncQueue();
+        return deleted;
     }
 
     @Override

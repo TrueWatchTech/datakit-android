@@ -7,14 +7,23 @@ import android.view.View;
 import android.view.Window;
 
 import com.ft.sdk.sessionreplay.ImagePrivacy;
+import com.ft.sdk.sessionreplay.SessionReplayTrackingConsent;
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy;
 import com.ft.sdk.sessionreplay.TouchPrivacy;
 import com.ft.sdk.sessionreplay.internal.TouchPrivacyManager;
+import com.ft.sdk.sessionreplay.internal.async.RecordedDataQueueHandler;
+import com.ft.sdk.sessionreplay.internal.async.RecordedDataQueueItem;
+import com.ft.sdk.sessionreplay.internal.async.TouchEventRecordedDataQueueItem;
+import com.ft.sdk.sessionreplay.internal.processor.RecordedDataProcessor;
+import com.ft.sdk.sessionreplay.internal.processor.RumContextDataHandler;
 import com.ft.sdk.sessionreplay.internal.recorder.ViewOnDrawInterceptor;
 import com.ft.sdk.sessionreplay.internal.recorder.WindowCallbackInterceptor;
 import com.ft.sdk.sessionreplay.internal.recorder.WindowInspector;
+import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage.Session;
+import com.ft.sdk.sessionreplay.model.MobileRecord;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
 import com.ft.sdk.sessionreplay.utils.NoOpInternalLogger;
+import com.ft.sdk.sessionreplay.utils.SessionReplayRumContext;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -263,6 +272,57 @@ public class RecorderWindowCallbackTest {
         interceptor.intercept(Collections.singletonList(window), RuntimeEnvironment.application);
         interceptor.stopIntercepting();
         assertNull(window.getCallback());
+    }
+
+    @Test
+    public void visibleGesturesSurviveConsentChangesAndHiddenGesturesStayPrivate() {
+        for (TouchPrivacy privacy : new TouchPrivacy[]{TouchPrivacy.SHOW, TouchPrivacy.HIDE}) {
+            Session session = new Session(SessionReplayTrackingConsent.NOT_GRANTED);
+            java.util.Queue<RecordedDataQueueItem> queue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+            RecordedDataProcessor processor = new RecordedDataProcessor(null, null, null, null, null, false, null) {
+                @Override public Session captureSession() { return session; }
+            };
+            RumContextDataHandler context = new RumContextDataHandler(
+                    () -> new SessionReplayRumContext("app", "session", "view"), () -> 42L, null);
+            RecordedDataQueueHandler handler = new RecordedDataQueueHandler(
+                    processor, context, new NoOpInternalLogger(), null, queue) {
+                @Override public void tryToConsumeItems() { }
+            };
+            RecorderWindowCallback callback = new RecorderWindowCallback(RuntimeEnvironment.application,
+                    handler, host, () -> 42L, draws, new NoOpInternalLogger(), TextAndInputPrivacy.MASK_ALL,
+                    ImagePrivacy.MASK_ALL, new TouchPrivacyManager(privacy), 0, 0, inspector);
+            for (SessionReplayTrackingConsent consent : new SessionReplayTrackingConsent[]{
+                    SessionReplayTrackingConsent.NOT_GRANTED, SessionReplayTrackingConsent.GRANTED,
+                    SessionReplayTrackingConsent.NOT_GRANTED, SessionReplayTrackingConsent.PENDING}) {
+                session.setConsent(consent);
+                dispatchDown(callback);
+                dispatchUp(callback);
+            }
+            dispatchDown(callback);
+            session.setConsent(SessionReplayTrackingConsent.NOT_GRANTED);
+            dispatchUp(callback);
+            session.close();
+            dispatchDown(callback);
+            dispatchUp(callback);
+            List<MobileRecord> records = new ArrayList<>();
+            for (RecordedDataQueueItem item : queue) {
+                records.addAll(((TouchEventRecordedDataQueueItem) item).getTouchData());
+            }
+            assertEquals(privacy == TouchPrivacy.SHOW ? 10 : 0, records.size());
+            for (MobileRecord record : records) {
+                assertEquals(42, record.toJson().getAsJsonObject().get("timestamp").getAsLong());
+            }
+        }
+        assertEquals(24, host.touches);
+    }
+
+    private void dispatchUp(Window.Callback callback) {
+        MotionEvent event = MotionEvent.obtain(0, 1, MotionEvent.ACTION_UP, 1, 1, 0);
+        try {
+            assertTrue(callback.dispatchTouchEvent(event));
+        } finally {
+            event.recycle();
+        }
     }
 
     private RecorderWindowCallback newCallback(Window.Callback delegate) {

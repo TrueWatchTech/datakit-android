@@ -10,15 +10,22 @@ import androidx.fragment.app.FragmentManager;
 
 import com.ft.sdk.sessionreplay.internal.recorder.callback.OnWindowRefreshedCallback;
 import com.ft.sdk.sessionreplay.internal.recorder.callback.RecorderFragmentLifecycleCallback;
+import com.ft.sdk.sessionreplay.internal.utils.InvocationUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.WeakHashMap;
 
 public class SessionReplayLifecycleCallback implements LifecycleCallback, OnWindowRefreshedCallback {
 
+    private static final Class<?> FRAGMENT_ACTIVITY =
+            InvocationUtils.resolveOptionalClass(() -> FragmentActivity.class);
+
     private final OnWindowRefreshedCallback onWindowRefreshedCallback;
     private final WeakHashMap<Window, Object> currentActiveWindows = new WeakHashMap<>();
+    private final Map<FragmentManager, RecorderFragmentLifecycleCallback> fragmentCallbacks = new WeakHashMap<>();
+    private boolean released;
 
     public SessionReplayLifecycleCallback(OnWindowRefreshedCallback onWindowRefreshedCallback) {
         this.onWindowRefreshedCallback = onWindowRefreshedCallback;
@@ -31,16 +38,31 @@ public class SessionReplayLifecycleCallback implements LifecycleCallback, OnWind
         }
     }
 
-    public void registerFragmentLifecycleCallbacks(Activity activity) {
-        if (activity instanceof FragmentActivity) {
-            // we need to register before the activity resumes to catch all the fragments
-            // added even before the activity resumes
-            RecorderFragmentLifecycleCallback lifecycleCallback = new RecorderFragmentLifecycleCallback(this);
-            ((FragmentActivity) activity).getSupportFragmentManager().registerFragmentLifecycleCallbacks(
-                    lifecycleCallback,
-                    true
-            );
+    private static boolean isFragmentActivity(Activity activity) {
+        return FRAGMENT_ACTIVITY != null && FRAGMENT_ACTIVITY.isInstance(activity);
+    }
+
+    public synchronized void registerFragmentLifecycleCallbacks(Activity activity) {
+        if (released || !isFragmentActivity(activity)) {
+            return;
         }
+        FragmentManager manager = ((FragmentActivity) activity).getSupportFragmentManager();
+        if (fragmentCallbacks.containsKey(manager)) {
+            return;
+        }
+        RecorderFragmentLifecycleCallback callback = new RecorderFragmentLifecycleCallback(this);
+        manager.registerFragmentLifecycleCallbacks(callback, true);
+        fragmentCallbacks.put(manager, callback);
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public synchronized void unregisterFragmentLifecycleCallbacks() {
+        // An Activity creation callback may already be in flight during shutdown.
+        released = true;
+        for (Map.Entry<FragmentManager, RecorderFragmentLifecycleCallback> entry : fragmentCallbacks.entrySet()) {
+            entry.getKey().unregisterFragmentLifecycleCallbacks(entry.getValue());
+        }
+        fragmentCallbacks.clear();
     }
 
     @Override
@@ -67,12 +89,7 @@ public class SessionReplayLifecycleCallback implements LifecycleCallback, OnWind
     @MainThread
     @Override
     public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-        if (activity instanceof FragmentActivity) {
-            // Register fragment lifecycle callbacks to capture fragments added before activity resumes
-            RecorderFragmentLifecycleCallback lifecycleCallback = new RecorderFragmentLifecycleCallback(this);
-            FragmentManager fragmentManager = ((FragmentActivity) activity).getSupportFragmentManager();
-            fragmentManager.registerFragmentLifecycleCallbacks(lifecycleCallback, true);
-        }
+        registerFragmentLifecycleCallbacks(activity);
     }
 
     @MainThread
@@ -115,7 +132,14 @@ public class SessionReplayLifecycleCallback implements LifecycleCallback, OnWind
 
     @MainThread
     @Override
-    public void onActivityDestroyed(Activity activity) {
-        // No-op
+    public synchronized void onActivityDestroyed(Activity activity) {
+        if (fragmentCallbacks.isEmpty() || !isFragmentActivity(activity)) {
+            return;
+        }
+        FragmentManager manager = ((FragmentActivity) activity).getSupportFragmentManager();
+        RecorderFragmentLifecycleCallback callback = fragmentCallbacks.remove(manager);
+        if (callback != null) {
+            manager.unregisterFragmentLifecycleCallbacks(callback);
+        }
     }
 }

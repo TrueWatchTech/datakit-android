@@ -38,11 +38,9 @@ internal class AndroidComposeViewMapper(
         asyncJobStatusCallback: AsyncJobStatusCallback,
         internalLogger: InternalLogger
     ): List<Wireframe> {
-        val density =
-            mappingContext.systemInformation.screenDensity.let { if (it == 0.0f) 1.0f else it }
         return rootSemanticsNodeMapper.createComposeWireframes(
             view.semanticsOwner.unmergedRootSemanticsNode,
-            density,
+            view,
             mappingContext,
             asyncJobStatusCallback
         )

@@ -11,7 +11,6 @@ import androidx.annotation.NonNull;
 
 import com.ft.sdk.garble.bean.UserData;
 import com.ft.sdk.garble.db.FTDBCachePolicy;
-import com.ft.sdk.garble.threadpool.RunnerCompleteCallBack;
 import com.ft.sdk.garble.utils.Constants;
 import com.ft.sdk.garble.utils.DeviceUtils;
 import com.ft.sdk.garble.utils.LogUtils;
@@ -25,8 +24,6 @@ import com.ft.sdk.internal.RUMCustomKeys;
 
 import java.io.File;
 import java.util.HashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 /**
  * @author Brandon
@@ -34,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 public class FTRUMConfigManager {
 
     private static final String TAG = Constants.LOG_TAG_PREFIX + "FTRUMConfigManager";
+    private static final String USER_BOUND_SINCE_MS = "ft.user.bound_since_ms";
 
     private static class SingletonHolder {
         private static final FTRUMConfigManager INSTANCE = new FTRUMConfigManager();
@@ -132,18 +130,13 @@ public class FTRUMConfigManager {
                     @Override
                     public void onCrash(String crashPath) {
                         //fixme If native crash file is too large, there may be performance issues here
-                        CountDownLatch latch = new CountDownLatch(1);
-                        FTExceptionHandler.get().uploadNativeCrashBackground(new File(crashPath),
-                                FTActivityManager.get().getAppState(), false, new RunnerCompleteCallBack() {
-                                    @Override
-                                    public void onComplete() {
-                                        Utils.deleteFile(crashPath);
-                                        latch.countDown();
-                                    }
-                                });
+                        File dump = new File(crashPath);
+                        CrashCompletion completion = new CrashCompletion(dump);
+                        FTExceptionHandler.get().uploadNativeCrashBackground(dump,
+                                FTActivityManager.get().getAppState(), false, completion);
 
                         try {
-                            latch.await(800, TimeUnit.MILLISECONDS);
+                            completion.await();
                         } catch (InterruptedException e) {
                             LogUtils.e(TAG, LogUtils.getStackTraceString(e));
                         }
@@ -252,6 +245,19 @@ public class FTRUMConfigManager {
         return getUserData() != null;
     }
 
+    // Native dumps and historical ANRs only resolve milliseconds. A binding in
+    // the same millisecond may have started after the incident.
+    String boundUserId(long occurredAtNs, boolean historical) {
+        synchronized (mLock) {
+            if (!historical && mUserData != null) return mUserData.getId();
+            SharedPreferences sp = Utils.getSharedPreferences(getApplication());
+            if (historical && sp.getLong(USER_BOUND_SINCE_MS, Long.MAX_VALUE) >= occurredAtNs / 1_000_000L) {
+                return null;
+            }
+            return sp.getString(Constants.FT_USER_USER_ID, null);
+        }
+    }
+
 
     /**
      * Get bound user information
@@ -296,7 +302,12 @@ public class FTRUMConfigManager {
         //Bind user information
         synchronized (mLock) {
             SharedPreferences sp = Utils.getSharedPreferences(FTApplication.getApplication());
-            sp.edit().putString(Constants.FT_USER_USER_ID, id).apply();
+            SharedPreferences.Editor identity = sp.edit().putString(Constants.FT_USER_USER_ID, id);
+            if (id == null || !id.equals(sp.getString(Constants.FT_USER_USER_ID, null))
+                    || !sp.contains(USER_BOUND_SINCE_MS)) {
+                identity.putLong(USER_BOUND_SINCE_MS, System.currentTimeMillis());
+            }
+            identity.apply();
             sp.edit().putString(Constants.FT_USER_USER_NAME, name).apply();
             sp.edit().putString(Constants.FT_USER_USER_EMAIL, email).apply();
             sp.edit().putString(Constants.FT_USER_USER_EXT, exts != null ? Utils.hashMapObjectToJson(exts) : null).apply();
@@ -317,7 +328,7 @@ public class FTRUMConfigManager {
 
         synchronized (mLock) {
             SharedPreferences sp = Utils.getSharedPreferences(FTApplication.getApplication());
-            sp.edit().remove(Constants.FT_USER_USER_ID).apply();
+            sp.edit().remove(Constants.FT_USER_USER_ID).remove(USER_BOUND_SINCE_MS).apply();
             sp.edit().remove(Constants.FT_USER_USER_NAME).apply();
             sp.edit().remove(Constants.FT_USER_USER_EXT).apply();
             mUserData = null;

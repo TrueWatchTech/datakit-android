@@ -294,11 +294,15 @@ public class FTSyncFileDataStore {
      * and generic oldest-record trimming.
      */
     public void deleteOldestData(final DataType[] list, final int limit) {
-        if (limit <= 0) return;
+        deleteOldestDataAndCount(list, limit);
+    }
+
+    int deleteOldestDataAndCount(final DataType[] list, final int limit) {
+        if (limit <= 0) return 0;
         try {
-            lock.withLock(new FTFileLock.LockedOperation<Void>() {
+            return lock.withLock(new FTFileLock.LockedOperation<Integer>() {
                 @Override
-                public Void run() throws Exception {
+                public Integer run() throws Exception {
                     ArrayList<SyncRecord> records = filterByType(readRecords(), list);
                     Collections.sort(records, new Comparator<SyncRecord>() {
                         @Override
@@ -307,14 +311,16 @@ public class FTSyncFileDataStore {
                         }
                     });
                     int count = Math.min(limit, records.size());
+                    boolean success = true;
                     for (int i = 0; i < count; i++) {
-                        deleteFile(records.get(i).file);
+                        if (!deleteFile(records.get(i).file)) success = false;
                     }
-                    return null;
+                    return success ? count : -1;
                 }
             });
         } catch (Exception e) {
             LogUtils.d(TAG, LogUtils.getStackTraceString(e));
+            return -1;
         }
     }
 

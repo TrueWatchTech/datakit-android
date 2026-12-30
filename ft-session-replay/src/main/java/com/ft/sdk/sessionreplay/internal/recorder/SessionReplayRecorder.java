@@ -16,7 +16,6 @@ import com.ft.sdk.sessionreplay.MapperTypeWrapper;
 import com.ft.sdk.sessionreplay.SessionReplayInternalCallback;
 import com.ft.sdk.sessionreplay.SlotIdWebviewBinder;
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy;
-import com.ft.sdk.sessionreplay.internal.LifecycleCallback;
 import com.ft.sdk.sessionreplay.internal.SessionReplayLifecycleCallback;
 import com.ft.sdk.sessionreplay.internal.TouchPrivacyManager;
 import com.ft.sdk.sessionreplay.internal.async.RecordedDataQueueHandler;
@@ -72,7 +71,7 @@ public class SessionReplayRecorder implements OnWindowRefreshedCallback, Recorde
     private final List<OptionSelectorDetector> customOptionSelectorDetectors;
     private final WindowInspector windowInspector;
     private final WindowCallbackInterceptor windowCallbackInterceptor;
-    private final LifecycleCallback sessionReplayLifecycleCallback;
+    private final SessionReplayLifecycleCallback sessionReplayLifecycleCallback;
     private final RecordedDataQueueHandler recordedDataQueueHandler;
     private final ViewOnDrawInterceptor viewOnDrawInterceptor;
     private final SessionReplayInternalCallback internalCallback;
@@ -224,8 +223,8 @@ public class SessionReplayRecorder implements OnWindowRefreshedCallback, Recorde
         this.sessionReplayLifecycleCallback = new SessionReplayLifecycleCallback(this);
         Activity activity = this.internalCallback.getCurrentActivity();
         if (activity != null) {
-            ((SessionReplayLifecycleCallback) sessionReplayLifecycleCallback).setCurrentWindow(activity);
-            ((SessionReplayLifecycleCallback) sessionReplayLifecycleCallback).registerFragmentLifecycleCallbacks(activity);
+            sessionReplayLifecycleCallback.setCurrentWindow(activity);
+            sessionReplayLifecycleCallback.registerFragmentLifecycleCallbacks(activity);
         }
 
         this.uiHandler = new Handler(Looper.getMainLooper());
@@ -254,6 +253,7 @@ public class SessionReplayRecorder implements OnWindowRefreshedCallback, Recorde
     @Override
     public void unregisterCallbacks() {
         appContext.unregisterActivityLifecycleCallbacks(sessionReplayLifecycleCallback);
+        sessionReplayLifecycleCallback.unregisterFragmentLifecycleCallbacks();
     }
 
     @Override
@@ -267,7 +267,9 @@ public class SessionReplayRecorder implements OnWindowRefreshedCallback, Recorde
                 isDelayInit = false;//After initialization, this logic is not performed
                 Activity currentActivity = sdkCore.curentActivity();
                 if (currentActivity != null) {
-                    windows = List.of(currentActivity.getWindow());
+                    // Keep the recovered window until onActivityPaused, including manual stops.
+                    sessionReplayLifecycleCallback.setCurrentWindow(currentActivity);
+                    windows = sessionReplayLifecycleCallback.getCurrentWindows();
                 }
             }
             List<View> decorViews = windowInspector.getGlobalWindowViews(internalLogger);

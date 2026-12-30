@@ -377,6 +377,16 @@ public class MutationResolver {
                             new WireframeClip(0L, 0L, 0L, 0L)
             );
         }
+        // A tint or bitmap can change while the image keeps the same bounds and node ID.
+        if (!Objects.equals(prevWireframe.getResourceId(), currentWireframe.getResourceId())) {
+            mutation.resourceId = currentWireframe.getResourceId();
+        }
+        if (!Objects.equals(prevWireframe.getMimeType(), currentWireframe.getMimeType())) {
+            mutation.mimeType = currentWireframe.getMimeType();
+        }
+        if (!Objects.equals(prevWireframe.getIsEmpty(), currentWireframe.getIsEmpty())) {
+            mutation.isEmpty = currentWireframe.getIsEmpty();
+        }
         return mutation;
     }
 

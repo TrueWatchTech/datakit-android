@@ -22,8 +22,6 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.Charset;
 import java.util.HashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 /**
  * create: by huangDianHua
@@ -180,17 +178,12 @@ public class FTExceptionHandler implements Thread.UncaughtExceptionHandler {
                             logCatWithError.getLogcatSystemLines(),
                             logCatWithError.getLogcatEventsLines()));
         }
-        CountDownLatch latch = new CountDownLatch(1);
+        CrashCompletion completion = new CrashCompletion();
         uploadCrashLog(writer.toString(), e.getMessage(), occurredAtNanoseconds,
-                occurredAppState, t.getName(), new RunnerCompleteCallBack() {
-            @Override
-            public void onComplete() {
-                latch.countDown();
-            }
-        });
+                occurredAppState, t.getName(), completion);
 
         try {
-            latch.await(800, TimeUnit.MILLISECONDS);
+            completion.await();
         } catch (InterruptedException ie) {
             LogUtils.e(TAG, LogUtils.getStackTraceString(ie));
         }
@@ -222,6 +215,13 @@ public class FTExceptionHandler implements Thread.UncaughtExceptionHandler {
                     for (File item : list) {
 
                         if (isFinishedNativeDump(item)) {
+                            if (item.getName().endsWith(CrashCompletion.METRIC_ONLY_SUFFIX)) {
+                                if (!FTMetrics.rum().issue(FTIssueCategory.CRASH, item.lastModified() * 1000000L, true,
+                                        () -> item.delete())) {
+                                    item.delete();
+                                }
+                                continue;
+                            }
                             try {
                                 uploadNativeCrash(item, readNativeAppState(item), true, callBack);
                                 Utils.deleteFile(item.getAbsolutePath());

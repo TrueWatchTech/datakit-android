@@ -4,6 +4,7 @@ package com.ft.sdk.sessionreplay;
 import android.app.Application;
 import android.content.Context;
 
+import com.ft.sdk.api.ConsentProvider;
 import com.ft.sdk.feature.FeatureEventReceiver;
 import com.ft.sdk.feature.FeatureSdkCore;
 import com.ft.sdk.feature.FeatureStorageConfiguration;
@@ -20,20 +21,24 @@ import com.ft.sdk.sessionreplay.internal.recorder.SessionReplayRecorder;
 import com.ft.sdk.sessionreplay.internal.resources.ResourceDataStoreManager;
 import com.ft.sdk.sessionreplay.internal.resources.ResourceHashesEntryDeserializer;
 import com.ft.sdk.sessionreplay.internal.resources.ResourceHashesEntrySerializer;
+import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage;
+import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage.Session;
+import com.ft.sdk.sessionreplay.internal.storage.FilePersistenceConfig;
+import com.ft.sdk.sessionreplay.internal.storage.MetricsDispatcher;
 import com.ft.sdk.sessionreplay.internal.storage.NoOpRecordWriter;
 import com.ft.sdk.sessionreplay.internal.storage.RecordWriter;
 import com.ft.sdk.sessionreplay.internal.storage.SessionReplayRecordWriter;
 import com.ft.sdk.sessionreplay.recorder.OptionSelectorDetector;
 import com.ft.sdk.sessionreplay.utils.DrawableToColorMapper;
+import com.ft.sdk.sessionreplay.utils.InternalLogger;
 
+import java.io.File;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class SessionReplayFeature implements StorageBackedFeature, FeatureEventReceiver {
 
@@ -77,6 +82,8 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
     public static final String SESSION_REPLAY_ENABLED_ON_ERROR_KEY =
             "session_replay_is_enabled_on_error";
 
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public final Session session;
     private final FeatureSdkCore sdkCore;
     private final String customEndpointUrl;
     private final TouchPrivacy touchPrivacy;
@@ -88,11 +95,13 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
     private final String[] linkRumKeys;
     private final boolean enableNativeRecorder;
     private static final String DEFAULT_EXTERNAL_RECORDER_OWNER = "external";
+    // Serialize manual commands, session decisions and framework ownership on the same monitor.
     private final Set<String> activeExternalRecorderOwners = new HashSet<>();
-
-    private final AtomicReference<String> currentRumSessionId = new AtomicReference<>();
-
-    private final AtomicBoolean isRecording = new AtomicBoolean(false);
+    private boolean userIntentToRecord = true;
+    private final SessionReplayRecordCallback recordCallback;
+    private String currentRumSessionId;
+    private volatile boolean isSessionSampledIn;
+    private volatile boolean nativeRecorderRunning;
     Recorder
             sessionReplayRecorder = new NoOpRecorder();
     RecordWriter
@@ -115,11 +124,14 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                 config.getSampleRate(),
                 config.getSessionReplayOnErrorSampleRate(),
                 config.isDelayInit(),
-                config.isDynamicOptimizationEnabled(),
+                config.useFixedDrawDeadline(),
                 config.getInternalCallback(), config.getRumLinkKeys(),
                 new SlotIdWebviewBinder(sdkCore.getInternalLogger()),
-                !config.isExternalRecorderMode());
-
+                !config.isExternalRecorderMode(), config.initialTrackingConsent());
+        userIntentToRecord = config.isStartRecordingImmediately();
+        if (!userIntentToRecord && !sdkCore.supportsReplaySessions()) {
+            throw new IllegalStateException("Manual Replay recording requires Agent 1.7.8-alpha02 or later");
+        }
     }
 
     public SessionReplayFeature(FeatureSdkCore sdkCore, String customEndpointUrl,
@@ -132,7 +144,7 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                                 SlotIdWebviewBinder slotIdWebviewBinder) {
         this(sdkCore, customEndpointUrl, textAndInputPrivacy, touchPrivacy, imagePrivacy,
                 sessionReplaySampler, sessionReplayErrorSampler, recorderProvider, linkRumKeys,
-                slotIdWebviewBinder, true);
+                slotIdWebviewBinder, true, SessionReplayTrackingConsent.GRANTED);
     }
 
     private SessionReplayFeature(FeatureSdkCore sdkCore, String customEndpointUrl,
@@ -143,8 +155,14 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                                  Sampler sessionReplayErrorSampler,
                                  RecorderProvider recorderProvider, String[] linkRumKeys,
                                  SlotIdWebviewBinder slotIdWebviewBinder,
-                                 boolean enableNativeRecorder) {
+                                 boolean enableNativeRecorder, SessionReplayTrackingConsent initialConsent) {
         this.sdkCore = sdkCore;
+        // Reject before an old Agent registers either scope or starts its uploaders.
+        if (initialConsent != SessionReplayTrackingConsent.GRANTED && !sdkCore.supportsReplaySessions()) {
+            throw new IllegalStateException("Replay consent requires Agent 1.7.8-alpha02 or later");
+        }
+        session = new Session(initialConsent);
+        recordCallback = new SessionReplayRecordCallback(sdkCore);
         this.customEndpointUrl = customEndpointUrl;
         this.textAndInputPrivacy = textAndInputPrivacy;
         this.touchPrivacy = touchPrivacy;
@@ -173,7 +191,7 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
         this(sdkCore, customEndpointUrl, textAndInputPrivacy, touchPrivacy, touchPrivacyManager,
                 imagePrivacy, customMappers, customOptionSelectorDetectors, customDrawableMappers,
                 sampleRate, sessionReplayOnErrorSampleRate, isDelayInit, dynamicOptimizationEnabled,
-                internalCallback, linkRumKeys, slotIdWebviewBinder, true);
+                internalCallback, linkRumKeys, slotIdWebviewBinder, true, SessionReplayTrackingConsent.GRANTED);
     }
 
     private SessionReplayFeature(FeatureSdkCore sdkCore, String customEndpointUrl,
@@ -190,7 +208,7 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                                  boolean dynamicOptimizationEnabled,
                                  SessionReplayInternalCallback internalCallback, String[] linkRumKeys,
                                  SlotIdWebviewBinder slotIdWebviewBinder,
-                                 boolean enableNativeRecorder) {
+                                 boolean enableNativeRecorder, SessionReplayTrackingConsent initialConsent) {
         this(sdkCore, customEndpointUrl,
                 textAndInputPrivacy,
                 touchPrivacy,
@@ -207,7 +225,7 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                         internalCallback,
                         isDelayInit, linkRumKeys != null && linkRumKeys.length > 0,
                         slotIdWebviewBinder
-                ), linkRumKeys, slotIdWebviewBinder, enableNativeRecorder);
+                ), linkRumKeys, slotIdWebviewBinder, enableNativeRecorder, initialConsent);
     }
 
     public RecordWriter getDataWriter() {
@@ -238,6 +256,25 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
         return SESSION_REPLAY_FEATURE_NAME;
     }
 
+    ConsentAwareStorage createStorage(File root, boolean resources, ConsentProvider sampling,
+                                        FilePersistenceConfig config, InternalLogger logger,
+                                        MetricsDispatcher dispatcher) {
+        session.start(root, sdkCore.getLastReplayClearNs());
+        return new ConsentAwareStorage(session, resources, sampling, config, logger, dispatcher);
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void onResourceDeletion(Runnable reset) {
+        session.onResourceDeletion(reset);
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public static void clearReplayData(SessionReplayFeature feature, File root, Runnable success, Runnable failure) {
+        Session.ClearResult result = cleared -> (cleared ? success : failure).run();
+        if (feature == null) Session.clearAfterShutdown(root, result);
+        else feature.session.clear(feature.sdkCore.getLastReplayClearNs(), result);
+    }
+
     @Override
     public void onInitialize(Context appContext) {
         if (!(appContext instanceof Application)) {
@@ -253,7 +290,8 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                 sdkCore, new ResourceHashesEntrySerializer(), new ResourceHashesEntryDeserializer(sdkCore.getInternalLogger())
         );
 
-        dataWriter = createDataWriter();
+        if (!userIntentToRecord) recordCallback.setNativeRecording(false);
+        dataWriter = new SessionReplayRecordWriter(sdkCore, recordCallback);
         if (enableNativeRecorder) {
             sessionReplayRecorder = recorderProvider.provideSessionReplayRecorder(
                     resourceDataStoreManager, resourcesFeature.getDataWriter(), dataWriter, (Application) appContext
@@ -262,7 +300,11 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
         } else {
             sessionReplayRecorder = new NoOpRecorder();
         }
-        initialized.set(true);
+        final boolean startRecordingImmediately;
+        synchronized (activeExternalRecorderOwners) {
+            startRecordingImmediately = userIntentToRecord;
+            initialized.set(true);
+        }
         sdkCore.updateFeatureContext(getName(), new SessionReplayRecordCallback.UpdateCallBack() {
             @Override
             public void onUpdate(Map<String, Object> context) {
@@ -274,7 +316,7 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                 context.put(SESSION_REPLAY_IMAGE_PRIVACY_KEY, imagePrivacy.toString().toLowerCase(Locale.US));
                 context.put(SESSION_REPLAY_TOUCH_PRIVACY_KEY, touchPrivacy.toString().toLowerCase(Locale.US));
                 context.put(SESSION_REPLAY_TEXT_AND_INPUT_PRIVACY_KEY, textAndInputPrivacy.toString().toLowerCase(Locale.US));
-                context.put(SESSION_REPLAY_START_IMMEDIATE_RECORDING_KEY, false);
+                context.put(SESSION_REPLAY_START_IMMEDIATE_RECORDING_KEY, startRecordingImmediately);
             }
         });
     }
@@ -331,15 +373,33 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
         return sessionRelayErrorSampler.getSampleRate();
     }
 
+    private void publishSessionEligibility() {
+        boolean sampled = isRecording();
+        boolean errorSampled = sampled && sdkCore.getConsentProvider() == TrackingConsent.SAMPLED_ON_ERROR_SESSION;
+        sdkCore.updateFeatureContext(getName(), context -> {
+            context.put(SESSION_REPLAY_ENABLED_KEY, sampled);
+            context.put(SESSION_REPLAY_ENABLED_ON_ERROR_KEY, errorSampled);
+        });
+    }
+
     @Override
     public void onStop() {
-        stopRecording();
+        boolean wasSampled;
+        synchronized (activeExternalRecorderOwners) {
+            initialized.set(false);
+            recordCallback.setNativeRecording(false);
+            wasSampled = isSessionSampledIn;
+            isSessionSampledIn = false;
+            currentRumSessionId = null;
+            handleRecording();
+        }
+        session.close();
+        if (wasSampled) publishSessionEligibility();
         sessionReplayRecorder.unregisterCallbacks();
         sessionReplayRecorder.stopProcessingRecords();
         slotIdWebviewBinder.clear();
         dataWriter = new NoOpRecordWriter();
         sessionReplayRecorder = new NoOpRecorder();
-        initialized.set(false);
         synchronized (activeExternalRecorderOwners) {
             activeExternalRecorderOwners.clear();
         }
@@ -358,19 +418,19 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
             return;
         }
 
-        handleRumSession((Map<?, ?>) event);
+        Map<?, ?> message = (Map<?, ?>) event;
+        handleRumSession(message);
     }
 
     public void handleRumSession(Map<?, ?> sessionMetadata) {
-        if (Objects.requireNonNull(sessionMetadata.get(SessionReplayConstants.SESSION_REPLAY_BUS_MESSAGE_TYPE_KEY))
-                .equals(SessionReplayConstants.RUM_SESSION_RENEWED_BUS_MESSAGE)) {
+        Object type = sessionMetadata.get(SessionReplayConstants.SESSION_REPLAY_BUS_MESSAGE_TYPE_KEY);
+        if (SessionReplayConstants.RUM_SESSION_RENEWED_BUS_MESSAGE.equals(type)) {
             checkStatusAndApplySample(sessionMetadata);
         } else {
             sdkCore.getInternalLogger().w(TAG, String.format(Locale.US, UNKNOWN_EVENT_TYPE_PROPERTY_VALUE, sessionMetadata.get(SessionReplayConstants.SESSION_REPLAY_BUS_MESSAGE_TYPE_KEY)));
         }
     }
 
-    @SuppressWarnings("ReturnCount")
     private void checkStatusAndApplySample(Map<?, ?> sessionMetadata) {
         String collectType = (String) sessionMetadata.get(SessionReplayConstants.RUM_KEEP_SESSION_BUS_COLLECT_TYPE_KEY);
         String sessionId = (String) sessionMetadata.get(SessionReplayConstants.RUM_SESSION_ID_BUS_MESSAGE_KEY);
@@ -381,93 +441,75 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
             return;
         }
 
-        if (currentRumSessionId.get() != null && currentRumSessionId.get().equals(sessionId)
-                && (forceFresh != null && !forceFresh)) {
-            return; // we already handled this session
-        }
+        applySampling(sessionId, collectType, Boolean.TRUE.equals(forceFresh));
+    }
 
-        if (!checkIfInitialized()) {
-            return;
-        }
-
+    private TrackingConsent sampleSession(String collectType) {
         boolean sessionSampled = sessionRelaySampler.sample();
-        boolean sessionErrorSampled = !sessionSampled && sessionRelayErrorSampler.sample();
-        if ("collect_by_sample".equals(collectType) && (sessionSampled || sessionErrorSampled)) {
-            if (sessionErrorSampled) {
-                sdkCore.setConsentProvider(TrackingConsent.SAMPLED_ON_ERROR_SESSION);
-            } else {
-                sdkCore.setConsentProvider(TrackingConsent.GRANTED);
+        boolean sampled = sessionSampled || sessionRelayErrorSampler.sample();
+        TrackingConsent sampling = TrackingConsent.NOT_GRANTED;
+        if (sampled && "collect_by_sample".equals(collectType)) {
+            sampling = sessionSampled ? TrackingConsent.GRANTED : TrackingConsent.SAMPLED_ON_ERROR_SESSION;
+        } else if (sampled && "collect_by_error_sample".equals(collectType)) {
+            sampling = TrackingConsent.SAMPLED_ON_ERROR_SESSION;
+        }
+        return sampling;
+    }
+
+    void applySampling(String sessionId, String collectType, boolean forceRefresh) {
+        synchronized (activeExternalRecorderOwners) {
+            if (!initialized.get()) {
+                sdkCore.getInternalLogger().w(TAG, CANNOT_START_RECORDING_NOT_INITIALIZED);
+                return;
             }
-            startRecording(sessionErrorSampled);
-        } else if ("collect_by_error_sample".equals(collectType) && (sessionSampled || sessionErrorSampled)) {
-            sdkCore.setConsentProvider(TrackingConsent.SAMPLED_ON_ERROR_SESSION);
-            startRecording(true);
+            // Only an explicit sampling-rate refresh can resample an existing session.
+            if (sessionId.equals(currentRumSessionId) && !forceRefresh) return;
+            TrackingConsent sampling = sampleSession(collectType);
+            currentRumSessionId = sessionId;
+            sdkCore.setConsentProvider(sampling);
+            isSessionSampledIn = sampling != TrackingConsent.NOT_GRANTED;
+            handleRecording();
+        }
+        // Core and standalone framework recorders consume eligibility, not the manual pause.
+        publishSessionEligibility();
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void manuallyStopRecording() {
+        setRecordingIntent(false);
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public void manuallyStartRecording() {
+        setRecordingIntent(true);
+    }
+
+    private void setRecordingIntent(boolean enabled) {
+        synchronized (activeExternalRecorderOwners) {
+            if (!initialized.get() || userIntentToRecord == enabled) return;
+            userIntentToRecord = enabled;
+            recordCallback.setNativeRecording(enabled);
+            handleRecording();
+        }
+    }
+
+    private boolean shouldRecord() {
+        return initialized.get() && enableNativeRecorder && userIntentToRecord
+                && isRecording() && activeExternalRecorderOwners.isEmpty();
+    }
+
+    // Called under the ownership monitor. Window work is dispatched by the recorder.
+    private void handleRecording() {
+        boolean record = shouldRecord();
+        if (record == nativeRecorderRunning) return;
+        nativeRecorderRunning = record;
+        if (record) {
+            sessionReplayRecorder.forceFullSnapshot();
+            sessionReplayRecorder.resumeRecorders();
+        } else if (!activeExternalRecorderOwners.isEmpty()) {
+            sessionReplayRecorder.stopRecordersAndCloseCurrentView();
         } else {
-            sdkCore.getInternalLogger().w(TAG, SESSION_SAMPLED_OUT_MESSAGE);
-            if (isRecording.get()) {
-                stopRecording();
-            } else {
-                notifyRecordingDisabled();
-            }
-        }
-        currentRumSessionId.set(sessionId);
-    }
-
-    private boolean checkIfInitialized() {
-        if (!initialized.get()) {
-            sdkCore.getInternalLogger().w(TAG, CANNOT_START_RECORDING_NOT_INITIALIZED);
-            return false;
-        }
-        return true;
-    }
-
-    /**
-     * Resumes the replay recorder.
-     */
-    void startRecording(boolean isErrorSampled) {
-        // Check initialization again so we don't forget to do it when this method is made public
-        if (checkIfInitialized() && !isRecording.getAndSet(true)) {
-            sdkCore.getInternalLogger().d(TAG, enableNativeRecorder ? "start record" : "start external record");
-            sdkCore.updateFeatureContext(getName(), new SessionReplayRecordCallback.UpdateCallBack() {
-
-                @Override
-                public void onUpdate(Map<String, Object> context) {
-                    context.put(SESSION_REPLAY_ENABLED_KEY, true);
-                    context.put(SESSION_REPLAY_ENABLED_ON_ERROR_KEY, isErrorSampled);
-                }
-            });
-            if (enableNativeRecorder && !isExternalRecorderActive()) {
-                sessionReplayRecorder.resumeRecorders();
-            }
-        }
-    }
-
-    private void notifyRecordingDisabled() {
-        sdkCore.updateFeatureContext(getName(),
-                new SessionReplayRecordCallback.UpdateCallBack() {
-                    @Override
-                    public void onUpdate(Map<String, Object> context) {
-                        context.put(SESSION_REPLAY_ENABLED_KEY, false);
-                    }
-                }
-        );
-    }
-
-    private RecordWriter createDataWriter() {
-        SessionReplayRecordCallback recordCallback = new SessionReplayRecordCallback(sdkCore);
-        return new SessionReplayRecordWriter(sdkCore, recordCallback);
-    }
-
-    /**
-     * Stops the replay recorder.
-     */
-    void stopRecording() {
-        if (isRecording.getAndSet(false)) {
-            sdkCore.getInternalLogger().d(TAG, "stopRecording");
-            notifyRecordingDisabled();
-            if (enableNativeRecorder) {
-                sessionReplayRecorder.stopRecorders();
-            }
+            sessionReplayRecorder.stopRecorders();
         }
     }
 
@@ -499,27 +541,23 @@ public class SessionReplayFeature implements StorageBackedFeature, FeatureEventR
                 activeExternalRecorderOwners.remove(normalizedOwner);
             }
             boolean isActive = !activeExternalRecorderOwners.isEmpty();
-
-            if (wasActive == isActive || !enableNativeRecorder || !isRecording.get()) {
-                return;
-            }
-            if (isActive) {
-                sessionReplayRecorder.stopRecordersAndCloseCurrentView();
-            } else {
-                sessionReplayRecorder.forceFullSnapshot();
-                sessionReplayRecorder.resumeRecorders();
+            if (wasActive != isActive) {
+                handleRecording();
             }
         }
     }
 
-    private boolean isExternalRecorderActive() {
+    /** External-only mode needs no explicit owner to keep recording during a native pause. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public boolean isExternalRecorderActive() {
         synchronized (activeExternalRecorderOwners) {
-            return !activeExternalRecorderOwners.isEmpty();
+            return !enableNativeRecorder || !activeExternalRecorderOwners.isEmpty();
         }
     }
 
+    /** Session eligibility used by Core and external recorders, independent of Replay consent and native pause. */
     public boolean isRecording() {
-        return isRecording.get();
+        return isSessionSampledIn;
     }
 
     private ResourcesFeature registerResourceFeature(FeatureSdkCore sdkCore) {

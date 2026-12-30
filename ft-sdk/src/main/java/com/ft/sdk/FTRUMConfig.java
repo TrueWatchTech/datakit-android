@@ -20,7 +20,8 @@ public class FTRUMConfig {
     /**
      * Selects the automatic {@code rum_metrics} groups independently of RUM session sampling.
      * Only enabled RUM collectors contribute. No custom Metrics configuration is required.
-     * ACTIVE includes the permitted device identifier and bound user ID when available.
+     * All groups include the permitted device_uuid and bound userid when available.
+     * Replayed issues omit userid when the original binding cannot be verified.
      *
      * @param groups replaces the selection (empty by default). Nulls and duplicates are ignored.
      * @return this config for chaining

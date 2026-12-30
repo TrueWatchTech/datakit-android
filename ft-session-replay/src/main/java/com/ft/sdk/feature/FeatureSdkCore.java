@@ -1,8 +1,11 @@
 package com.ft.sdk.feature;
 
 import android.app.Activity;
+import android.view.View;
 
 import com.ft.sdk.api.SdkCore;
+import com.ft.sdk.sessionreplay.SessionReplayFeature;
+import com.ft.sdk.sessionreplay.SessionReplayTrackingConsent;
 import com.ft.sdk.sessionreplay.internal.SessionReplayRecordCallback;
 import com.ft.sdk.sessionreplay.internal.persistence.TrackingConsent;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
@@ -13,9 +16,54 @@ import java.util.concurrent.ScheduledExecutorService;
 
 public interface FeatureSdkCore extends SdkCore {
 
+    /** Old Agents supply only sampling and cannot enforce independent Replay consent. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    default boolean supportsReplaySessions() {
+        return false;
+    }
+
+    /** Monotonic time of the last explicit clear, or no boundary for older Agents. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    default long getLastReplayClearNs() {
+        return Long.MIN_VALUE;
+    }
+
+    /**
+     * Updates storage consent for the current Replay instance in file queue order.
+     * Recording continues until paused or stopped. Previously granted data remains
+     * eligible for upload. Outside the Replay lifetime this has no effect.
+     *
+     * Keep the typed entry point in Replay so older Replay artifacts can still
+     * reflect on SessionReplayManager without resolving a missing consent enum.
+     */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    default void setSessionReplayTrackingConsent(@androidx.annotation.NonNull SessionReplayTrackingConsent consent) {
+        FeatureScope scope = getFeature(Feature.SESSION_REPLAY_FEATURE_NAME);
+        if (scope == null) return;
+        if (!supportsReplaySessions()) {
+            throw new IllegalStateException("Replay consent requires Agent 1.7.8-alpha02 or later");
+        }
+        Feature feature = scope.unwrap();
+        if (feature instanceof SessionReplayFeature) {
+            ((SessionReplayFeature) feature).session.setConsent(consent);
+        }
+    }
+
     /** Effective RUM Heatmap setting. Older Agent implementations default to disabled. */
     default boolean isHeatMapEnabled() {
         return false;
+    }
+
+    /** Existing Heatmap Agents implement this signature even when built against older Replay. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    default String resolvePermanentId(View view) {
+        return null;
+    }
+
+    /** The caller owns the identity map for the duration of a single UI traversal. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    default String resolvePermanentId(View view, Map<View, Integer> siblingIndices) {
+        return resolvePermanentId(view);
     }
 
     /**

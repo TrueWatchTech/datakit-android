@@ -23,6 +23,7 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.widget.AppCompatCheckedTextView;
 
 import com.ft.replay.LabeledReplayImageView;
+import com.ft.replay.ReplayGalleryActivity;
 import com.ft.sdk.FTSdk;
 import com.ft.sdk.FTRUMGlobalManager;
 
@@ -60,6 +61,8 @@ public class SRActivity extends NameTitleActivity {
         remoteImageView = findViewById(R.id.remote_image_view);
         replayList = findViewById(R.id.session_replay_list);
 
+        findViewById(R.id.session_replay_gallery).setOnClickListener(v ->
+                startActivity(new Intent(this, ReplayGalleryActivity.class)));
         findViewById(R.id.session_replay_invalid_id_btn).setOnClickListener(v ->
                 startActivity(new Intent(SRActivity.this, ReplayInvalidIdActivity.class)));
 

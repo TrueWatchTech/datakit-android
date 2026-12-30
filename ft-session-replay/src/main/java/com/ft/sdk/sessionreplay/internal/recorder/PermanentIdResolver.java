@@ -2,29 +2,53 @@ package com.ft.sdk.sessionreplay.internal.recorder;
 
 import android.view.View;
 
-import java.lang.reflect.Method;
+import com.ft.sdk.feature.FeatureSdkCore;
 
+import java.util.IdentityHashMap;
+import java.util.Map;
+
+/** Synchronous Heatmap lookup scoped to one tree, including AndroidView interop. */
 final class PermanentIdResolver {
+    private final FeatureSdkCore sdk;
+    private final Map<View, Integer> siblingIndices = new IdentityHashMap<>();
 
-    private PermanentIdResolver() {
+    PermanentIdResolver(FeatureSdkCore sdk) {
+        this.sdk = sdk;
     }
 
-    static String resolve(View view) {
-        if (view == null) {
+    String resolve(View view) {
+        try {
+            return sdk.resolvePermanentId(view, siblingIndices);
+        } catch (RuntimeException | LinkageError ignored) {
+            // A failed optional binding must not abort the rest of the snapshot.
             return null;
         }
+    }
 
+    void clear() {
+        siblingIndices.clear();
+    }
+
+    // Standalone callers of TreeViewTraversal.traverse do not supply a FeatureSdkCore.
+    static String standalone(View view) {
+        if (Legacy.sdk == null) return null;
         try {
-            Class<?> managerClass = Class.forName("com.ft.sdk.SessionReplayManager");
-            Object manager = managerClass.getMethod("get").invoke(null);
-            if (manager == null) {
+            return Legacy.sdk.resolvePermanentId(view);
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    private static final class Legacy {
+        static final FeatureSdkCore sdk = findAgent();
+
+        private static FeatureSdkCore findAgent() {
+            try {
+                return (FeatureSdkCore) Class.forName("com.ft.sdk.SessionReplayManager")
+                        .getMethod("get").invoke(null);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
                 return null;
             }
-            Method method = managerClass.getMethod("resolvePermanentId", View.class);
-            Object value = method.invoke(manager, view);
-            return value instanceof String ? (String) value : null;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 }

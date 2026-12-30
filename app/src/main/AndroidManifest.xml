@@ -39,6 +39,10 @@
         <activity android:name=".TabViewActivity" />
         <activity android:name=".ManualRUMActivity" />
         <activity android:name=".SRActivity" />
+        <activity
+            android:name=".replay.ReplayGalleryActivity"
+            android:theme="@style/Theme.MaterialComponents.Light.NoActionBar"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
         <activity android:name=".ReplayInvalidIdActivity" />
         <activity android:name=".SRComposeActivity" />
         <activity android:name=".SRMaterialButtonActivity" />

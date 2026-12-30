@@ -16,6 +16,9 @@ public class EnrichedRecord {
     private final Map<String, Object> globalContext;
     private final List<MobileRecord> records;
     private final boolean isWebRecord;
+    // Local ordering only. Never include this clock in the Replay payload.
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public final transient long capturedAtNs;
 
     public EnrichedRecord(String applicationId, String sessionId, String viewId, List<MobileRecord> records) {
 
@@ -25,6 +28,13 @@ public class EnrichedRecord {
 
     public EnrichedRecord(String applicationId, String sessionId, String viewId, boolean isWebRecord,
                           List<MobileRecord> records, Map<String, Object> globalContext) {
+        this(applicationId, sessionId, viewId, isWebRecord, records, globalContext, System.nanoTime());
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public EnrichedRecord(String applicationId, String sessionId, String viewId, boolean isWebRecord,
+                          List<MobileRecord> records, Map<String, Object> globalContext, long capturedAtNs) {
+        this.capturedAtNs = capturedAtNs;
         this.applicationId = applicationId;
         this.sessionId = sessionId;
         this.viewId = viewId;

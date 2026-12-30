@@ -41,6 +41,9 @@ dependencies {
 
     withReplayImplementation project(':ft-session-replay')
 
+    // Core declares OkHttp compileOnly. Both Robolectric hosts load its listener types.
+    testRuntimeOnly 'com.squareup.okhttp3:okhttp:4.5.0'
+    testImplementation 'com.google.mockwebserver:mockwebserver:20130706'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.7.2'
 }

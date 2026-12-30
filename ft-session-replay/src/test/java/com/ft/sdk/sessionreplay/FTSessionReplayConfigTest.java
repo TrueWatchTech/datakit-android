@@ -19,6 +19,14 @@ import static org.junit.Assert.assertFalse;
 
 public class FTSessionReplayConfigTest {
 
+    @Test public void drawDeadlinesRequireAnExplicitOptIn() {
+        FTSessionReplayConfig config = new FTSessionReplayConfig();
+        assertTrue(config.isDynamicOptimizationEnabled());
+        assertFalse(config.useFixedDrawDeadline());
+        assertTrue(config.setDynamicOptimizationEnabled(true).useFixedDrawDeadline());
+        assertFalse(config.setDynamicOptimizationEnabled(false).useFixedDrawDeadline());
+    }
+
     @Test
     public void setPrivacy_allow_shouldApplyLegacyPreset() {
         FTSessionReplayConfig config = new FTSessionReplayConfig();

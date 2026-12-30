@@ -1,6 +1,7 @@
 package com.ft.sdk.garble.db;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 
 import com.ft.sdk.garble.bean.ActionBean;
 import com.ft.sdk.garble.bean.DataType;
@@ -51,6 +52,12 @@ public interface FTDataStore {
 
     void updateViewUploadTime(String viewId, long dateTime);
 
+    /** An active summary can finish writing after the View has already closed. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    default void updateActiveViewUploadTime(String viewId, long dateTime) {
+        updateViewUploadTime(viewId, dateTime);
+    }
+
     void updateViewUpdateTime(String viewId, long dateTime);
 
     void updateViewExtraAttr(String viewId, String attr);
@@ -90,6 +97,12 @@ public interface FTDataStore {
     void deleteOldestData(DataType type, int limit);
 
     void deleteOldestData(DataType[] list, int limit);
+
+    /** Returns the number actually removed, or -1 if the store cannot confirm the deletion. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    default int deleteOldestDataAndCount(DataType[] list, int limit) {
+        return -1;
+    }
 
     boolean isOldCacheExist();
 

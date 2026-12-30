@@ -1,3 +1,49 @@
+# replay-material 0.1.11
+
+1. Removed the extra outline around MaterialButton text. Standard Android buttons keep their existing borders.
+2. Chip backgrounds are recorded even under MASK_LARGE_ONLY and MASK_ALL so image placeholders no longer overlap Chip labels. Text masking is unchanged.
+3. Floating action buttons preserve tinted backgrounds and foreground icons where privacy settings allow.
+4. Masked sliders skip rendering the hidden thumb and active track.
+
+---
+
+# replay-material 0.1.11-beta03
+
+1. Chip backgrounds now follow the effective image privacy setting, including masking large content. Text masking is unchanged.
+2. Floating action buttons now record their tinted background as a shape when possible, preserving foreground icons and image masking.
+3. Masked sliders skip work for the hidden thumb and active track.
+
+---
+
+# replay-material 0.1.11-beta02
+
+1. Aligned with Session Replay 0.1.11-beta02. No changes to Material View recording.
+
+---
+# replay-material 0.1.11-beta01
+
+Runtime behavior matches 0.1.11-alpha05.
+
+**Changes since 0.1.10**
+
+1. Replay no longer draws an extra black outline around MaterialButton text. Standard Android buttons retain their existing borders.
+
+---
+# replay-material 0.1.11-alpha05
+
+1. Aligned with Session Replay 0.1.11-alpha05. No changes to Material View recording.
+
+---
+# replay-material 0.1.11-alpha04
+
+1. Aligned with Session Replay 0.1.11-alpha04. No changes to Material View recording.
+
+---
+# replay-material 0.1.11-alpha02
+
+1. Removed the extra black outline added to MaterialButton text during replay. Standard Android buttons retain their existing border behavior.
+
+---
 # replay-material 0.1.10
 1. No Changed
 

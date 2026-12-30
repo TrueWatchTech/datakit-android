@@ -15,6 +15,7 @@ import android.net.Uri;
 import android.os.Bundle;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 
 import com.ft.sdk.CacheDiscard;
 import com.ft.sdk.FTApplication;
@@ -266,31 +267,24 @@ public class FTDBManager extends DBManager implements FTDataStore, HistoricalRum
      * @param timeSpent
      */
     public void closeView(final String viewId, final long loadTime, final long timeSpent, final String attr) {
-        LogUtils.d(TAG, "closeVIew:" + viewId + ",timeSpent:" + timeSpent);
+        if (viewId == null) return;
+        LogUtils.d(TAG, "closeView:" + viewId + ",timeSpent:" + timeSpent);
 
         try {
-            // Since rawQuery returns a Bundle, we need to get data through other methods
-            // Here we directly use ContentProvider's query method
             Uri uri = FTContentProvider.getUriViewData();
-            String selection = FTSQL.RUM_COLUMN_ID + "=?";
-            String[] selectionArgs = {viewId};
-
-            Cursor cursor = contentProvider.query(uri, null, selection, selectionArgs, null);
-            if (cursor != null && cursor.moveToFirst()) {
-                ContentValues contentValues = new ContentValues();
-                contentValues.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
-                contentValues.put(FTSQL.RUM_COLUMN_VIEW_TIME_SPENT, timeSpent);
-                contentValues.put(FTSQL.RUM_COLUMN_VIEW_LOAD_TIME, loadTime);
-                contentValues.put(FTSQL.RUM_COLUMN_EXTRA_ATTR, attr);
-
-                int updatedRows = contentProvider.update(uri, contentValues, selection, selectionArgs);
-                if (updatedRows > 0) {
-                } else {
-                    LogUtils.e(TAG, "closeView executed failed via ContentProvider");
-                }
-            }
-            if (cursor != null) {
-                cursor.close();
+            ContentValues values = new ContentValues();
+            values.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
+            values.put(FTSQL.RUM_COLUMN_VIEW_TIME_SPENT, timeSpent);
+            values.put(FTSQL.RUM_COLUMN_VIEW_LOAD_TIME, loadTime);
+            values.put(FTSQL.RUM_COLUMN_EXTRA_ATTR, attr);
+            // Invalidate the active summary atomically with the first close, even within one ms.
+            values.put(FTSQL.RUM_DATA_UPLOAD_TIME, 0L);
+            if (contentProvider.update(uri, values, ProviderSql.BY_VIEW_ID_AND_STATE,
+                    new String[]{viewId, "0"}) == 0) {
+                // A repeated close can refresh attributes without re-queuing an acknowledged View.
+                values.remove(FTSQL.RUM_DATA_UPLOAD_TIME);
+                contentProvider.update(uri, values, ProviderSql.BY_VIEW_ID_AND_STATE,
+                        new String[]{viewId, "1"});
             }
         } catch (Exception e) {
             LogUtils.d(TAG, LogUtils.getStackTraceString(e));
@@ -344,6 +338,12 @@ public class FTDBManager extends DBManager implements FTDataStore, HistoricalRum
 
     public void updateViewUploadTime(String viewId, long dateTime) {
         updateAggregate(AggregateUpdate.VIEW_UPLOAD_TIME, viewId, dateTime);
+    }
+
+    @Override
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public void updateActiveViewUploadTime(String viewId, long dateTime) {
+        updateAggregate(AggregateUpdate.ACTIVE_VIEW_UPLOAD_TIME, viewId, dateTime);
     }
 
     public void updateViewUpdateTime(String viewId, long dateTime) {
@@ -557,7 +557,13 @@ public class FTDBManager extends DBManager implements FTDataStore, HistoricalRum
             values.put(FTSQL.RUM_COLUMN_IS_CLOSE, 1);
             values.put(FTSQL.RUM_COLUMN_PENDING_RESOURCE, 0);
             values.put(FTSQL.RUM_DATA_UPDATE_TIME, System.currentTimeMillis());
-            contentProvider.update(FTContentProvider.getUriViewData(), values, null, null);
+            Uri views = FTContentProvider.getUriViewData();
+            String byState = FTSQL.RUM_COLUMN_IS_CLOSE + "=?";
+            // Preserve the checkpoint of a View that was already closed in the previous process.
+            contentProvider.update(views, values, byState, new String[]{"1"});
+            values.put(FTSQL.RUM_DATA_UPLOAD_TIME, 0L);
+            contentProvider.update(views, values, byState, new String[]{"0"});
+            values.remove(FTSQL.RUM_DATA_UPLOAD_TIME);
             values.remove(FTSQL.RUM_DATA_UPDATE_TIME);
             contentProvider.update(FTContentProvider.getUriActionData(), values, null, null);
         } catch (Exception e) {
@@ -914,27 +920,33 @@ public class FTDBManager extends DBManager implements FTDataStore, HistoricalRum
     }
 
     public void deleteOldestData(DataType[] list, final int limit) {
+        deleteOldestDataAndCount(list, limit);
+    }
+
+    @Override
+    public int deleteOldestDataAndCount(DataType[] list, int limit) {
         try {
             String[] types = typeValues(list);
-            if (types == null) return;
+            if (types == null) return 0;
             Bundle extras = new Bundle();
             extras.putStringArray(FTSQL.RECORD_COLUMN_DATA_TYPE, types);
             extras.putInt("limit", limit);
             Bundle result = contentProvider.call(FTContentProvider.getUriSyncDataFlat(),
                     FTContentProvider.METHOD_DELETE_OLDEST, null, extras);
             if (result != null && result.getBoolean("success")) {
-                DiagnosticsBridge.record("storage_remove", list != null && list.length == 1 ? list[0].getValue() : "other", -1, -1, "capacity_cleanup_count_unavailable");
-
-                if (FTDBCachePolicy.get().isLimitWithCacheSize()
-                        && FTDBCachePolicy.get().isReachCacheLimit()) {
-                    LogUtils.w(TAG, "BD close to reduce size");
+                int deleted = result.getInt("deleted", -1);
+                if (deleted != 0) {
+                    DiagnosticsBridge.record("storage_remove", list.length == 1 ? list[0].getValue() : "other",
+                            deleted, -1, deleted < 0 ? "capacity_cleanup_count_unavailable" : "cache_policy");
                 }
+                return deleted;
             } else {
                 LogUtils.e(TAG, "deleteOldestData executed failed via ContentProvider");
             }
         } catch (Exception e) {
             LogUtils.d(TAG, LogUtils.getStackTraceString(e));
         }
+        return -1;
     }
 
 

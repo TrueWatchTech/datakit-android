@@ -8,6 +8,7 @@ import androidx.annotation.NonNull;
 import com.ft.sdk.sessionreplay.ImagePrivacy;
 import com.ft.sdk.sessionreplay.TextAndInputPrivacy;
 import com.ft.sdk.sessionreplay.internal.TouchPrivacyManager;
+import com.ft.sdk.sessionreplay.internal.recorder.listener.WindowsOnDrawListener;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
 
 import java.util.List;
@@ -73,6 +74,9 @@ public class ViewOnDrawInterceptor {
     }
 
     private void stopInterceptingSafe(@NonNull View decorView, @NonNull ViewTreeObserver.OnDrawListener listener) {
+        if (listener instanceof WindowsOnDrawListener) {
+            ((WindowsOnDrawListener) listener).detach(decorView);
+        }
         ViewTreeObserver viewTreeObserver = decorView.getViewTreeObserver();
         if (viewTreeObserver.isAlive()) {
             try {

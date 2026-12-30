@@ -18,6 +18,7 @@ android {
         versionCode 1
         versionName "1.4"
         testInstrumentationRunner "com.ft.application.MockTestRunner"
+        buildConfigField "boolean", "REPLAY_GALLERY_DATAKIT", "false"
         buildConfigField "String", "WEBSOCKET_TEST_SUCCESS_URL",
                 buildConfigString(ft_env.webSocketTestSuccessUrl)
         buildConfigField "String", "WEBSOCKET_TEST_REJECT_URL",
@@ -44,6 +45,11 @@ android {
             signingConfig signingConfigs.release
         }
         debug {
+            // Keep automated Replay captures separate from the installed Sample and its cache.
+            if (project.findProperty("replayGalleryDataKit") == "true") {
+                applicationIdSuffix ".replaygallery"
+                buildConfigField "boolean", "REPLAY_GALLERY_DATAKIT", "true"
+            }
             //gradlew createDebugCoverageReport Test case coverage report
             testCoverageEnabled = true
         }
@@ -148,6 +154,7 @@ dependencies {
     implementation 'androidx.compose.ui:ui:1.4.3'
     implementation 'androidx.compose.foundation:foundation:1.4.3'
     implementation 'androidx.compose.material:material:1.4.3'
+    implementation 'io.coil-kt:coil-compose:2.4.0'
 
 //    debugImplementation 'com.amitshekhar.android:debug-db:1.0.6'
 //    debugImplementation 'com.amitshekhar.android:debug-db-encrypt:1.0.6'

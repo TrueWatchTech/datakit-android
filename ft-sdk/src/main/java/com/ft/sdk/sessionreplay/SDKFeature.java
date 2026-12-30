@@ -40,22 +40,22 @@ import com.ft.sdk.sessionreplay.internal.persistence.BatchClosedMetadata;
 import com.ft.sdk.sessionreplay.internal.persistence.BatchFileOrchestrator;
 import com.ft.sdk.sessionreplay.internal.persistence.BatchFileReaderWriterFactory;
 import com.ft.sdk.sessionreplay.internal.persistence.BatchProcessingLevel;
+import com.ft.sdk.sessionreplay.internal.persistence.PlainFileReaderWriter;
 import com.ft.sdk.sessionreplay.internal.persistence.DataUploadConfiguration;
-import com.ft.sdk.sessionreplay.internal.persistence.EventBatchWriterCallback;
-import com.ft.sdk.sessionreplay.internal.persistence.FileReaderWriter;
 import com.ft.sdk.sessionreplay.internal.persistence.Storage;
 import com.ft.sdk.sessionreplay.internal.persistence.TrackingConsent;
 import com.ft.sdk.sessionreplay.internal.persistence.UploadFrequency;
 import com.ft.sdk.sessionreplay.internal.processor.EnrichedResource;
 import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage;
 import com.ft.sdk.sessionreplay.internal.storage.DataUploadScheduler;
-import com.ft.sdk.sessionreplay.internal.storage.FileMover;
 import com.ft.sdk.sessionreplay.internal.storage.FilePersistenceConfig;
 import com.ft.sdk.sessionreplay.internal.storage.MetricsDispatcher;
+import com.ft.sdk.sessionreplay.internal.storage.EventType;
 import com.ft.sdk.sessionreplay.internal.storage.NoOpStorage;
 import com.ft.sdk.sessionreplay.internal.storage.NoOpUploadScheduler;
 import com.ft.sdk.sessionreplay.internal.storage.RawBatchEvent;
 import com.ft.sdk.sessionreplay.internal.storage.RemovalReason;
+import com.ft.sdk.sessionreplay.internal.storage.FileMover;
 import com.ft.sdk.sessionreplay.internal.storage.UploadResult;
 import com.ft.sdk.sessionreplay.internal.storage.UploadScheduler;
 import com.ft.sdk.sessionreplay.utils.InternalLogger;
@@ -92,12 +92,13 @@ public class SDKFeature implements FeatureScope {
     private final InternalLogger internalLogger;
     private final AtomicBoolean initialized = new AtomicBoolean(false);
     private SessionReplayContext sdkContext;
-    private Storage storage = new NoOpStorage();
-    private Storage webStorage = new NoOpStorage();
+    private volatile Storage storage = new NoOpStorage();
+    private volatile Storage webStorage = new NoOpStorage();
     private final ID36Generator srGenerator = new ID36Generator();
     private final ID36Generator srResourceGenerator = new ID36Generator();
 
     private final BatteryPowerWatcher watcher = new BatteryPowerWatcher();
+    private Context watcherContext;
 
     private UploadScheduler uploadScheduler = new NoOpUploadScheduler();
     private final FeatureSdkCore sdkCore;
@@ -111,7 +112,8 @@ public class SDKFeature implements FeatureScope {
     }
 
     public void init(Context context, String instanceId) {
-        if (initialized.get()) {
+        // Mark ownership before setup so a partial initialization can be stopped.
+        if (!initialized.compareAndSet(false, true)) {
             return;
         }
 
@@ -140,23 +142,21 @@ public class SDKFeature implements FeatureScope {
             setupUploader(wrappedFeature, dataUploadConfiguration, sdkConfig);
         }
         wrappedFeature.onInitialize(context);
-        initialized.set(true);
+        if (!initialized.get()) return; // Reentrant shutdown during feature initialization.
         uploadScheduler.startScheduling();
         watcher.register(context);
+        watcherContext = context;
     }
 
     private void prepareStorage(String featureName) {
         if (featureName.equals(Feature.SESSION_REPLAY_FEATURE_NAME)
                 || featureName.equals(Feature.SESSION_REPLAY_RESOURCES_FEATURE_NAME)) {
             FeatureStorageConfiguration storageConfiguration = ((StorageBackedFeature) wrappedFeature).getStorageConfiguration();
-            storage = createFileStorage(featureName, new FilePersistenceConfig(
-                    storageConfiguration.getMaxBatchSize(),
-                    storageConfiguration.getMaxItemSize()
-            ));
-
-            webStorage = createFileStorage(featureName,
-                    new FilePersistenceConfig(storageConfiguration.getMaxBatchSize(),
-                            storageConfiguration.getMaxItemSize()));
+            // Rotate batches at the default threshold even when a single item can be larger.
+            FilePersistenceConfig config = new FilePersistenceConfig(
+                    FilePersistenceConfig.MAX_BATCH_SIZE, storageConfiguration.getMaxItemSize());
+            storage = createFileStorage(featureName, config);
+            webStorage = createFileStorage(featureName, config);
         }
     }
 
@@ -165,6 +165,15 @@ public class SDKFeature implements FeatureScope {
             IUploader uploader;
             if (feature.getName().equals(Feature.SESSION_REPLAY_RESOURCES_FEATURE_NAME)) {
                     uploader = new SessionReplayResourceUploader(internalLogger, new SessionReplayResourceUploadCallback() {
+                        // Replay 0.1.3 through 0.1.7 call these overloads without global context.
+                        public UploadResult onCheckFilesExist(String appId, List<String> fileNames) {
+                            return onCheckFilesExist(appId, fileNames, null);
+                        }
+
+                        public UploadResult onUploadFiles(String appId, List<RawBatchEvent> files) {
+                            return onUploadFiles(appId, files, null);
+                        }
+
                         @Override
                         public UploadResult onCheckFilesExist(String appId, List<String> fileNames, Map<String, Object> globalContext) {
                             JsonObject requestBody = new JsonObject();
@@ -199,6 +208,7 @@ public class SDKFeature implements FeatureScope {
                                 .addHeadParam("Content-Type", "application/json")
                                 .setBodyString(requestBody.toString());
 
+                        if (!initialized.get()) return cancelledUpload();
                         FTResponseData data = builder.executeSync();
                         if (data.getCode() == HttpURLConnection.HTTP_OK) {
                             return new UploadResult(data.getCode(), data.getMessage(), "");
@@ -253,6 +263,7 @@ public class SDKFeature implements FeatureScope {
                             }
                         }
 
+                        if (!initialized.get()) return cancelledUpload();
                         FTResponseData data = builder.executeSync();
                         if(data.getCode()==HttpURLConnection.HTTP_OK){
                             srResourceGenerator.next();
@@ -286,6 +297,7 @@ public class SDKFeature implements FeatureScope {
                                 for (Map.Entry<String, Pair<String, byte[]>> fileField : provider.getFileFields().entrySet()) {
                                     builder.addFileParam(fileField.getKey(), fileField.getValue());
                                 }
+                                if (!initialized.get()) return cancelledUpload();
                                 FTResponseData data = builder.executeSync();
                                 if (data.getCode() == HttpURLConnection.HTTP_OK) {
                                     srGenerator.next();
@@ -335,23 +347,40 @@ public class SDKFeature implements FeatureScope {
         return null;
     }
 
+    // A retired scope must report failure, including for callbacks already on the file queue.
+    private static final EventBatchWriter RETIRED = new EventBatchWriter() {
+        @Override public byte[] currentMetadata() { return null; }
+        @Override public boolean write(RawBatchEvent event, byte[] metadata, EventType type) { return false; }
+    };
+
     @Override
     public void withWriteContext(boolean forceNewBatch, DataConsumerCallback callback) {
-        if (callback.isWebview()) {
-            webStorage.writeCurrentBatch(sdkContext, forceNewBatch, new EventBatchWriterCallback() {
-                @Override
-                public void callBack(EventBatchWriter writer) {
-                    callback.onConsume(sdkContext, writer);
-                }
-            });
-        } else {
-            storage.writeCurrentBatch(sdkContext, forceNewBatch, new EventBatchWriterCallback() {
-                @Override
-                public void callBack(EventBatchWriter writer) {
-                    callback.onConsume(sdkContext, writer);
-                }
-            });
+        Storage target = callback.isWebview() ? webStorage : storage;
+        if (!initialized.get()) {
+            callback.onConsume(sdkContext, RETIRED);
+            return;
+        }
+        target.writeCurrentBatch(sdkContext, forceNewBatch, writer ->
+                callback.onConsume(sdkContext, initialized.get() ? writer : RETIRED));
+    }
 
+    private UploadResult cancelledUpload() {
+        // Older uploaders treat a null check result as an invalid image batch.
+        return SUPPORTS_REPLAY_SESSIONS ? null : new UploadResult(HttpURLConnection.HTTP_UNAVAILABLE, "", "");
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public static final boolean SUPPORTS_REPLAY_SESSIONS = detectReplaySessions();
+
+    // Only an absent API selects the legacy path. Setup failures must propagate to registration.
+    private static boolean detectReplaySessions() {
+        try {
+            SessionReplayFeature.class.getDeclaredMethod("createStorage", File.class, boolean.class,
+                    com.ft.sdk.api.ConsentProvider.class, FilePersistenceConfig.class,
+                    InternalLogger.class, MetricsDispatcher.class);
+            return true;
+        } catch (NoSuchMethodException legacy) {
+            return false;
         }
     }
 
@@ -369,23 +398,27 @@ public class SDKFeature implements FeatureScope {
         };
         boolean isResource = featureName.equals(Feature.SESSION_REPLAY_RESOURCES_FEATURE_NAME);
 
+        File root = FTApplication.getApplication().getCacheDir();
+        if (SUPPORTS_REPLAY_SESSIONS) {
+            SessionReplayFeature replay = isResource
+                    ? sdkCore.getFeature(Feature.SESSION_REPLAY_FEATURE_NAME).unwrap()
+                    : (SessionReplayFeature) wrappedFeature;
+            return replay.createStorage(root, isResource, trackingConsentProvider,
+                    filePersistenceConfig, internalLogger, dispatcher);
+        }
+
+        // FileReaderWriter was an interface before 0.1.5. Use the same unencrypted
+        // implementation directly to avoid linking to incompatible static factory signatures.
+        File normal = new File(root, isResource ? SessionReplayConstants.PATH_SESSION_REPLAY_RESOURCE
+                : SessionReplayConstants.PATH_SESSION_REPLAY);
+        File errors = new File(root, isResource ? SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_RESOURCE_SAMPLED
+                : SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_SAMPLED);
         return new ConsentAwareStorage(new ThreadPoolFactory(featureName).getExecutor(),
-                new BatchFileOrchestrator(new File(FTApplication.getApplication().getCacheDir(),
-                        isResource ? SessionReplayConstants.PATH_SESSION_REPLAY_RESOURCE :
-                                SessionReplayConstants.PATH_SESSION_REPLAY), new FilePersistenceConfig(),
-                        internalLogger, dispatcher),
-                new BatchFileOrchestrator(new File(FTApplication.getApplication().getCacheDir(),
-                        isResource ? SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_RESOURCE_SAMPLED
-                                : SessionReplayConstants.PATH_SESSION_REPLAY_ERROR_SAMPLED), new FilePersistenceConfig(),
-                        internalLogger, dispatcher),
-                null,
-                BatchFileReaderWriterFactory.create(internalLogger, null),
-                FileReaderWriter.create(internalLogger, null),
-                new FileMover(internalLogger),
-                internalLogger,
-                filePersistenceConfig,
-                dispatcher, trackingConsentProvider
-        );
+                new BatchFileOrchestrator(normal, filePersistenceConfig, internalLogger, dispatcher),
+                new BatchFileOrchestrator(errors, filePersistenceConfig, internalLogger, dispatcher),
+                null, BatchFileReaderWriterFactory.create(internalLogger, null),
+                new PlainFileReaderWriter(internalLogger), new FileMover(internalLogger),
+                internalLogger, filePersistenceConfig, dispatcher, trackingConsentProvider);
     }
 
     @Override
@@ -435,13 +468,23 @@ public class SDKFeature implements FeatureScope {
     }
 
     public void stop() {
-        if (initialized.get()) {
+        if (initialized.getAndSet(false)) {
             wrappedFeature.onStop();
 
             uploadScheduler.stopScheduling();
             uploadScheduler = new NoOpUploadScheduler();
             storage = new NoOpStorage();
-            watcher.unRegister(FTApplication.getApplication());
+            webStorage = new NoOpStorage();
+            Context registered = watcherContext;
+            watcherContext = null;
+            if (registered != null) {
+                try {
+                    watcher.unRegister(registered);
+                } catch (IllegalArgumentException alreadyRemoved) {
+                    // An absent receiver must not abort cleanup of the other Replay feature.
+                    internalLogger.w(TAG, "Replay battery receiver was not registered.");
+                }
+            }
         }
     }
 

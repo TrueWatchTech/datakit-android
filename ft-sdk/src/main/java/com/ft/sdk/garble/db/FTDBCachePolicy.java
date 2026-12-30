@@ -1,7 +1,8 @@
 package com.ft.sdk.garble.db;
 
-import com.ft.sdk.diagnostics.internal.DiagnosticsBridge;
 import android.os.Looper;
+
+import androidx.annotation.RestrictTo;
 
 import com.ft.sdk.CacheDiscard;
 import com.ft.sdk.DBCacheDiscard;
@@ -10,6 +11,7 @@ import com.ft.sdk.FTRUMConfig;
 import com.ft.sdk.FTSDKConfig;
 import com.ft.sdk.LogCacheDiscard;
 import com.ft.sdk.RUMCacheDiscard;
+import com.ft.sdk.diagnostics.internal.DiagnosticsBridge;
 import com.ft.sdk.garble.bean.DataType;
 import com.ft.sdk.garble.threadpool.DataProcessThreadPool;
 import com.ft.sdk.garble.utils.Constants;
@@ -33,6 +35,10 @@ public class FTDBCachePolicy {
             DataType.RUM_WEBVIEW,
             DataType.RUM_APP_ERROR_SAMPLED,
             DataType.RUM_WEBVIEW_ERROR_SAMPLED
+    };
+
+    private static final DataType[][] METRIC_EVICTION_ORDER = {
+            {DataType.METRIC}, {DataType.LOG}, RUM_DATA_TYPES
     };
 
     /**
@@ -268,6 +274,28 @@ public class FTDBCachePolicy {
      */
     private boolean reachRumHalfLimit() {
         return rumLimitCount > 0 && rumCount.get() > rumLimitCount / 2;
+    }
+
+    /**
+     * Returns how many metrics can be written under the shared size limit. Replace old metrics
+     * first, then use the same Log-before-RUM fallback as global cache cleanup.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public int prepareMetricBatch(FTDataStore store, int requested) {
+        if (requested <= 0) return 0;
+        if (!limitWithCacheSize || !isReachCacheLimit()) return requested;
+        if (cacheDiscard == CacheDiscard.DISCARD) return 0;
+
+        // SQLite's size sample may stay full after deletion. Bound eviction by the incoming
+        // batch and stop early if the store refreshes the sample and is below the limit.
+        int removed = 0;
+        for (DataType[] types : METRIC_EVICTION_ORDER) {
+            int deleted = store.deleteOldestDataAndCount(types, requested - removed);
+            if (deleted < 0) break;
+            removed += deleted;
+            if (removed >= requested || !isReachCacheLimit()) return requested;
+        }
+        return removed;
     }
 
     /**
